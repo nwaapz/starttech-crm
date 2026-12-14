@@ -404,7 +404,7 @@ function crm_ann_sent_phones(mysqli $conn, int $id): array
 {
     $out = [];
     $stmt = $conn->prepare(
-        "SELECT phone FROM club_announcement_sends WHERE announcement_id = ? AND status = 'sent'"
+        'SELECT phone FROM club_announcement_sends WHERE announcement_id = ?'
     );
     if (!$stmt) {
         return [];
@@ -424,10 +424,10 @@ function crm_ann_sent_phones(mysqli $conn, int $id): array
     return $out;
 }
 
-function crm_ann_already_sent(mysqli $conn, int $id, string $phone): bool
+function crm_ann_already_attempted(mysqli $conn, int $id, string $phone): bool
 {
     $stmt = $conn->prepare(
-        "SELECT id FROM club_announcement_sends WHERE announcement_id = ? AND phone = ? AND status = 'sent' LIMIT 1"
+        'SELECT id FROM club_announcement_sends WHERE announcement_id = ? AND phone = ? LIMIT 1'
     );
     if (!$stmt) {
         return false;
@@ -464,12 +464,29 @@ function crm_ann_record_send(
     $stmt->close();
 }
 
+/** Reserve the one allowed panel attempt before making the external request. */
+function crm_ann_reserve_phone(mysqli $conn, int $id, string $phone, string $serial): bool
+{
+    $now = (int) round(microtime(true) * 1000);
+    $today = today_jalali_date();
+    $stmt = $conn->prepare(
+        "INSERT IGNORE INTO club_announcement_sends
+            (announcement_id, phone, serial, sent_at, sent_date_jalali, status)
+         VALUES (?, ?, ?, ?, ?, 'sending')"
+    );
+    if (!$stmt) return false;
+    $stmt->bind_param('issis', $id, $phone, $serial, $now, $today);
+    $ok = $stmt->execute() && $stmt->affected_rows === 1;
+    $stmt->close();
+    return $ok;
+}
+
 function crm_ann_to_api(array $row): array
 {
     $dailyCap = max(1, min(10000, (int) ($row['daily_cap'] ?? 300)));
     $sent = (int) ($row['sent_count'] ?? 0);
     $eligible = (int) ($row['eligible_count'] ?? 0);
-    $remaining = max(0, $eligible - $sent);
+    $remaining = max(0, $eligible - $sent - (int) ($row['fail_count'] ?? 0));
     $etaDays = $dailyCap > 0 ? (int) ceil($remaining / $dailyCap) : 0;
     return [
         'id' => (int) ($row['id'] ?? 0),
@@ -556,6 +573,16 @@ function crm_ann_run_one(mysqli $conn, array $ann, bool $force = false): array
             'message' => 'daily cap reached',
         ];
     }
+
+    $lockName = 'crm_ann_' . $id;
+    $lockResult = $conn->query("SELECT GET_LOCK('$lockName', 0) AS acquired");
+    $lockRow = $lockResult ? $lockResult->fetch_assoc() : null;
+    if ((int) ($lockRow['acquired'] ?? 0) !== 1) {
+        crm_ann_log($conn, $id, 'skipped', 'Another sender is still active');
+        return ['ok' => true, 'sent' => 0, 'failed' => 0, 'skipped' => 0, 'message' => 'already running'];
+    }
+
+    try {
 
     $provinceId = trim((string) ($ann['province_filter'] ?? ''));
     $cityFilter = trim((string) ($ann['city_filter'] ?? ''));
@@ -649,13 +676,19 @@ function crm_ann_run_one(mysqli $conn, array $ann, bool $force = false): array
                 break 2;
             }
             unset($unsent[$phone]);
-            if (crm_ann_already_sent($conn, $id, $phone)) {
+            if (crm_ann_already_attempted($conn, $id, $phone)) {
                 $skipped++;
+                crm_ann_log($conn, $id, 'skipped', 'Already attempted ***' . substr($phone, -4));
                 continue;
             }
             $body = crm_club_apply_placeholders($template, $reg);
             if (trim($body) === '') {
                 $skipped++;
+                continue;
+            }
+            if (!crm_ann_reserve_phone($conn, $id, $phone, (string) $reg['serial'])) {
+                $skipped++;
+                crm_ann_log($conn, $id, 'skipped', 'Could not reserve ***' . substr($phone, -4));
                 continue;
             }
             $maskedPhone = '***' . substr($phone, -4);
@@ -748,6 +781,9 @@ function crm_ann_run_one(mysqli $conn, array $ann, bool $force = false): array
         'cursor' => $cursor,
         'eligible' => $eligible,
     ];
+    } finally {
+        $conn->query("DO RELEASE_LOCK('$lockName')");
+    }
 }
 
 function crm_ann_update_progress(mysqli $conn, int $id, array $fields): void
