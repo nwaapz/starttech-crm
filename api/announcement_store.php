@@ -209,6 +209,7 @@ function crm_handle_announcement_routes(mysqli $conn, string $method, string $pa
                 json_error('Not found', 404);
             }
             $conn->query('DELETE FROM club_announcement_sends WHERE announcement_id = ' . $id);
+            $conn->query('DELETE FROM club_announcement_events WHERE announcement_id = ' . $id);
             http_response_code(204);
             exit;
         }
@@ -220,9 +221,30 @@ function crm_handle_announcement_routes(mysqli $conn, string $method, string $pa
         if (!$got) {
             json_error('Not found', 404);
         }
+        crm_ann_log($conn, $id, 'send_now', 'Send now clicked');
         crm_ann_run_one($conn, $got, true);
         $fresh = $conn->query('SELECT * FROM club_announcements WHERE id = ' . $id)->fetch_assoc();
         json_out(crm_ann_to_api($fresh ?: $got));
+    }
+
+    if (preg_match('#^/announcements/(\d+)/events$#', $path, $m) && $method === 'GET') {
+        $id = (int) $m[1];
+        $res = $conn->query(
+            'SELECT id, event, detail, created_at FROM club_announcement_events WHERE announcement_id = '
+            . $id . ' ORDER BY id DESC LIMIT 100'
+        );
+        $items = [];
+        if ($res) {
+            while ($row = $res->fetch_assoc()) {
+                $items[] = [
+                    'id' => (int) $row['id'],
+                    'event' => (string) $row['event'],
+                    'detail' => (string) $row['detail'],
+                    'createdAt' => (int) $row['created_at'],
+                ];
+            }
+        }
+        json_out(['items' => $items]);
     }
 
     if (preg_match('#^/announcements/(\d+)/pause$#', $path, $m) && $method === 'POST') {
@@ -252,6 +274,7 @@ function crm_handle_announcement_routes(mysqli $conn, string $method, string $pa
             json_error('Pause update failed: ' . $err, 500);
         }
         $stmt->close();
+        crm_ann_log($conn, $id, $paused ? 'paused' : 'resumed', $paused ? 'Sending paused by user' : 'Sending resumed by user');
         $fresh = $conn->query('SELECT * FROM club_announcements WHERE id = ' . $id)->fetch_assoc();
         json_out(crm_ann_to_api($fresh ?: $got));
     }

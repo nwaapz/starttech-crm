@@ -81,6 +81,32 @@ function crm_ann_ensure_schema(mysqli $conn): void
     if ($ok2 === false) {
         json_error('DB schema error (club_announcement_sends): ' . $conn->error, 500);
     }
+    $ok3 = $conn->query(
+        "CREATE TABLE IF NOT EXISTS club_announcement_events (
+            id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+            announcement_id BIGINT NOT NULL,
+            event VARCHAR(32) NOT NULL,
+            detail VARCHAR(255) NOT NULL DEFAULT '',
+            created_at BIGINT NOT NULL,
+            INDEX idx_ann_events (announcement_id, id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
+    );
+    if ($ok3 === false) {
+        json_error('DB schema error (club_announcement_events): ' . $conn->error, 500);
+    }
+}
+
+function crm_ann_log(mysqli $conn, int $id, string $event, string $detail = ''): void
+{
+    $stmt = $conn->prepare(
+        'INSERT INTO club_announcement_events (announcement_id, event, detail, created_at) VALUES (?, ?, ?, ?)'
+    );
+    if (!$stmt) return;
+    $now = (int) round(microtime(true) * 1000);
+    $detail = substr($detail, 0, 255);
+    $stmt->bind_param('issi', $id, $event, $detail, $now);
+    $stmt->execute();
+    $stmt->close();
 }
 
 function crm_ann_prev_jalali(string $date): ?string
@@ -521,6 +547,7 @@ function crm_ann_run_one(mysqli $conn, array $ann, bool $force = false): array
     $sentToday = crm_ann_count_sent_today($conn, $id);
     $remainingCap = max(0, $dailyCap - $sentToday);
     if ($remainingCap <= 0) {
+        crm_ann_log($conn, $id, 'daily_cap', 'Daily cap reached');
         return [
             'ok' => true,
             'sent' => 0,
@@ -551,7 +578,9 @@ function crm_ann_run_one(mysqli $conn, array $ann, bool $force = false): array
             $unsent[$phone] = $reg;
         }
     }
+    crm_ann_log($conn, $id, 'audience', "Eligible: $eligible; pending: " . count($unsent) . "; available today: $remainingCap");
     if ($unsent === []) {
+        crm_ann_log($conn, $id, 'completed', 'No pending recipients');
         crm_ann_update_progress($conn, $id, [
             'status' => 'completed',
             'eligible_count' => $eligible,
@@ -572,14 +601,17 @@ function crm_ann_run_one(mysqli $conn, array $ann, bool $force = false): array
         . ', eligible_count = ' . (int) $eligible . ', last_error = NULL'
         . ' WHERE id = ' . $id . $claimCondition
     )) {
+        crm_ann_log($conn, $id, 'error', 'Could not start sender: ' . $conn->error);
         return ['ok' => false, 'sent' => 0, 'failed' => 0, 'skipped' => 0, 'message' => 'claim failed'];
     }
     if ($conn->affected_rows === 0) {
+        crm_ann_log($conn, $id, 'skipped', 'Already running, paused, or disabled');
         return [
             'ok' => true, 'sent' => 0, 'failed' => 0, 'skipped' => 0,
             'message' => crm_ann_is_paused($conn, $id) ? 'paused' : 'already running or disabled',
         ];
     }
+    crm_ann_log($conn, $id, 'started', 'Melipayamak sender started');
 
     $template = (string) ($ann['message'] ?? '');
     $delay = max(0, (int) ($ann['delay_seconds'] ?? 0));
@@ -626,18 +658,22 @@ function crm_ann_run_one(mysqli $conn, array $ann, bool $force = false): array
                 $skipped++;
                 continue;
             }
+            $maskedPhone = '***' . substr($phone, -4);
+            crm_ann_log($conn, $id, 'attempt', "Sending to $maskedPhone");
             $result = crm_send_panel_sms($phone, $body);
             if ($result === true) {
                 crm_ann_record_send($conn, $id, $phone, (string) $reg['serial'], 'sent');
                 comms_insert($conn, $phone, 'outgoing', $body, 'sms', 'sent');
                 $sent++;
                 $remainingCap--;
+                crm_ann_log($conn, $id, 'sent', "Melipayamak accepted $maskedPhone");
             } else {
                 crm_ann_record_send($conn, $id, $phone, (string) $reg['serial'], 'failed');
                 comms_insert($conn, $phone, 'outgoing', $body, 'sms', 'failed');
                 $failed++;
                 $remainingCap--;
                 $panelFailed = true;
+                crm_ann_log($conn, $id, 'failed', "$maskedPhone: " . (string) $result);
                 error_log('[announcement] sms fail id=' . $id . ' phone=' . $phone . ' err=' . $result);
             }
             crm_ann_update_progress($conn, $id, [
@@ -701,6 +737,7 @@ function crm_ann_run_one(mysqli $conn, array $ann, bool $force = false): array
         'bump_sent' => 0,
         'bump_fail' => 0,
     ]);
+    crm_ann_log($conn, $id, 'finished', "Status: $finalStatus; sent: $sent; failed: $failed; skipped: $skipped");
 
     return [
         'ok' => true,
