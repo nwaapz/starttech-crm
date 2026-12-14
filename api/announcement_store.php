@@ -202,6 +202,74 @@ function crm_handle_announcement_routes(mysqli $conn, string $method, string $pa
         json_out(crm_ann_to_api($fresh ?: $got));
     }
 
+    if (preg_match('#^/announcements/(\d+)/eligible$#', $path, $m) && $method === 'GET') {
+        $id = (int) $m[1];
+        $got = $conn->query('SELECT * FROM club_announcements WHERE id = ' . $id)->fetch_assoc();
+        if (!$got) {
+            json_error('Not found', 404);
+        }
+        $ceiling = normalize_jalali_date_param((string) ($got['ceiling_date_jalali'] ?? ''));
+        if ($ceiling === '') {
+            json_error('Announcement has an invalid ceiling date', 500);
+        }
+        $eligible = crm_ann_latest_by_phone(
+            $conn,
+            $ceiling,
+            trim((string) ($got['province_filter'] ?? '')),
+            trim((string) ($got['city_filter'] ?? '')),
+            crm_ann_phone_prefixes($got),
+            true
+        );
+        uasort($eligible, static function (array $a, array $b): int {
+            $byDate = strcmp((string) ($b['date'] ?? ''), (string) ($a['date'] ?? ''));
+            return $byDate !== 0
+                ? $byDate
+                : strcmp((string) ($a['phone'] ?? ''), (string) ($b['phone'] ?? ''));
+        });
+
+        $page = max(1, (int) ($_GET['page'] ?? 1));
+        $limit = max(1, min(100, (int) ($_GET['limit'] ?? 50)));
+        $total = count($eligible);
+        $pageItems = array_slice(array_values($eligible), ($page - 1) * $limit, $limit);
+
+        $sendStatuses = [];
+        $stmt = $conn->prepare(
+            'SELECT phone, status FROM club_announcement_sends WHERE announcement_id = ?'
+        );
+        if (!$stmt) {
+            json_error('DB prepare failed: ' . $conn->error, 500);
+        }
+        $stmt->bind_param('i', $id);
+        if (!$stmt->execute()) {
+            $err = $stmt->error;
+            $stmt->close();
+            json_error('Eligible send lookup failed: ' . $err, 500);
+        }
+        $res = $stmt->get_result();
+        if (!$res) {
+            $err = $stmt->error;
+            $stmt->close();
+            json_error('Eligible send lookup failed: ' . $err, 500);
+        }
+        while ($row = $res->fetch_assoc()) {
+            $sendStatuses[(string) $row['phone']] = (string) $row['status'];
+        }
+        $stmt->close();
+
+        $items = [];
+        foreach ($pageItems as $item) {
+            $phone = (string) $item['phone'];
+            $items[] = [
+                'phone' => $phone,
+                'serial' => (string) ($item['serial'] ?? ''),
+                'city' => (string) ($item['city'] ?? ''),
+                'registrationDateJalali' => (string) ($item['date'] ?? ''),
+                'status' => $sendStatuses[$phone] ?? 'pending',
+            ];
+        }
+        json_out(['items' => $items, 'total' => $total, 'page' => $page, 'limit' => $limit]);
+    }
+
     if (preg_match('#^/announcements/(\d+)/sends$#', $path, $m) && $method === 'GET') {
         $id = (int) $m[1];
         $page = max(1, (int) ($_GET['page'] ?? 1));

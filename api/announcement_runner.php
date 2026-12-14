@@ -207,7 +207,8 @@ function crm_ann_latest_by_phone(
     string $ceiling,
     string $provinceId = '',
     string $cityFilter = '',
-    array $phonePrefixes = []
+    array $phonePrefixes = [],
+    bool $failOnQueryError = false
 ): array
 {
     $table = serials_table($conn);
@@ -219,6 +220,9 @@ function crm_ann_latest_by_phone(
     $res = $conn->query($sql);
     $byPhone = [];
     if (!$res) {
+        if ($failOnQueryError) {
+            json_error('Eligibility query failed: ' . $conn->error, 500);
+        }
         return [];
     }
     while ($row = $res->fetch_assoc()) {
