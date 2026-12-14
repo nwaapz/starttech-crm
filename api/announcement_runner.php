@@ -121,6 +121,19 @@ function crm_ann_normalize_city(string $city): string
     return mb_strtolower($city, 'UTF-8');
 }
 
+function crm_ann_city_name_matches(string $stored, string $target): bool
+{
+    if ($stored === $target) {
+        return true;
+    }
+    // A city can be entered with province or district text, but a short name such
+    // as «ری» must not match the middle of «تبریز» or «مریوان».
+    return preg_match(
+        '/(?:^|[\s,،؛\/\-])' . preg_quote($target, '/') . '(?:$|[\s,،؛\/\-])/u',
+        $stored
+    ) === 1;
+}
+
 function crm_ann_city_matches_location(string $storedCity, string $provinceId, string $cityFilter): bool
 {
     $stored = crm_ann_normalize_city($storedCity);
@@ -152,9 +165,7 @@ function crm_ann_city_matches_location(string $storedCity, string $provinceId, s
                 return false;
             }
         }
-        return $stored === $target
-            || strpos($stored, $target) !== false
-            || strpos($target, $stored) !== false;
+        return crm_ann_city_name_matches($stored, $target);
     }
     if ($province === null) {
         return false;
@@ -163,9 +174,7 @@ function crm_ann_city_matches_location(string $storedCity, string $provinceId, s
     $locations[] = (string) ($province['name'] ?? '');
     foreach ($locations as $location) {
         $target = crm_ann_normalize_city((string) $location);
-        if ($target !== ''
-            && (strpos($stored, $target) !== false || strpos($target, $stored) !== false)
-        ) {
+        if ($target !== '' && crm_ann_city_name_matches($stored, $target)) {
             return true;
         }
     }
@@ -271,7 +280,7 @@ function crm_ann_latest_by_phone(
         }
     }
     foreach ($byPhone as $phone => $reg) {
-        $matchesPrefix = false;
+        $matchesPrefix = $phonePrefixes === [];
         if ($phonePrefixes !== []) {
             foreach ($phonePrefixes as $prefix) {
                 if (strncmp($phone, $prefix, strlen($prefix)) === 0) {
@@ -280,16 +289,13 @@ function crm_ann_latest_by_phone(
                 }
             }
         }
-        $matchesLocation = ($provinceId !== '' || $cityFilter !== '')
-            && crm_ann_city_matches_location(
+        $matchesLocation = ($provinceId === '' && $cityFilter === '')
+            || crm_ann_city_matches_location(
                 (string) ($reg['city'] ?? ''),
                 $provinceId,
                 $cityFilter
             );
-        if (($provinceId !== '' || $cityFilter !== '' || $phonePrefixes !== [])
-            && !$matchesLocation
-            && !$matchesPrefix
-        ) {
+        if (!$matchesLocation || !$matchesPrefix) {
             unset($byPhone[$phone]);
         }
     }
