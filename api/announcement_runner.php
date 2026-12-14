@@ -26,6 +26,7 @@ function crm_ann_ensure_schema(mysqli $conn): void
             last_run_date_jalali VARCHAR(16) DEFAULT NULL,
             last_success_count INT NOT NULL DEFAULT 0,
             last_fail_count INT NOT NULL DEFAULT 0,
+            last_error VARCHAR(255) DEFAULT NULL,
             sent_count INT NOT NULL DEFAULT 0,
             fail_count INT NOT NULL DEFAULT 0,
             eligible_count INT NOT NULL DEFAULT 0,
@@ -60,6 +61,9 @@ function crm_ann_ensure_schema(mysqli $conn): void
             "ALTER TABLE club_announcements
              ADD COLUMN serial_group_ids TEXT DEFAULT NULL AFTER phone_prefixes"
         );
+    }
+    if (!column_exists($conn, 'club_announcements', 'last_error')) {
+        @$conn->query('ALTER TABLE club_announcements ADD COLUMN last_error VARCHAR(255) DEFAULT NULL AFTER last_fail_count');
     }
     $ok2 = $conn->query(
         "CREATE TABLE IF NOT EXISTS club_announcement_sends (
@@ -374,7 +378,7 @@ function crm_ann_sent_phones(mysqli $conn, int $id): array
 {
     $out = [];
     $stmt = $conn->prepare(
-        'SELECT phone FROM club_announcement_sends WHERE announcement_id = ?'
+        "SELECT phone FROM club_announcement_sends WHERE announcement_id = ? AND status = 'sent'"
     );
     if (!$stmt) {
         return [];
@@ -397,7 +401,7 @@ function crm_ann_sent_phones(mysqli $conn, int $id): array
 function crm_ann_already_sent(mysqli $conn, int $id, string $phone): bool
 {
     $stmt = $conn->prepare(
-        'SELECT id FROM club_announcement_sends WHERE announcement_id = ? AND phone = ? LIMIT 1'
+        "SELECT id FROM club_announcement_sends WHERE announcement_id = ? AND phone = ? AND status = 'sent' LIMIT 1"
     );
     if (!$stmt) {
         return false;
@@ -438,9 +442,8 @@ function crm_ann_to_api(array $row): array
 {
     $dailyCap = max(1, min(10000, (int) ($row['daily_cap'] ?? 300)));
     $sent = (int) ($row['sent_count'] ?? 0);
-    $failed = (int) ($row['fail_count'] ?? 0);
     $eligible = (int) ($row['eligible_count'] ?? 0);
-    $remaining = max(0, $eligible - $sent - $failed);
+    $remaining = max(0, $eligible - $sent);
     $etaDays = $dailyCap > 0 ? (int) ceil($remaining / $dailyCap) : 0;
     return [
         'id' => (int) ($row['id'] ?? 0),
@@ -464,6 +467,7 @@ function crm_ann_to_api(array $row): array
         'failCount' => (int) ($row['fail_count'] ?? 0),
         'eligibleCount' => $eligible,
         'remainingCount' => $remaining,
+        'lastError' => $row['last_error'] ?? null,
         'etaDays' => $etaDays,
         'createdAt' => (int) ($row['created_at'] ?? 0),
         'updatedAt' => (int) ($row['updated_at'] ?? 0),
@@ -557,16 +561,24 @@ function crm_ann_run_one(mysqli $conn, array $ann, bool $force = false): array
     }
 
     $nowMs = (int) round(microtime(true) * 1000);
-    $claimCondition = " AND status <> 'paused'" . ($force ? '' : ' AND enabled = 1');
+    $staleBefore = $nowMs - 300000;
+    $claimCondition = " AND status <> 'paused'"
+        . " AND (status <> 'running' OR updated_at < $staleBefore)"
+        . ($force ? '' : ' AND enabled = 1');
     if (!$conn->query(
         "UPDATE club_announcements SET status = 'running', updated_at = " . $nowMs
-        . ', eligible_count = ' . (int) $eligible
+        . ', last_run_at = ' . $nowMs
+        . ', last_success_count = 0, last_fail_count = 0'
+        . ', eligible_count = ' . (int) $eligible . ', last_error = NULL'
         . ' WHERE id = ' . $id . $claimCondition
     )) {
         return ['ok' => false, 'sent' => 0, 'failed' => 0, 'skipped' => 0, 'message' => 'claim failed'];
     }
-    if ($conn->affected_rows === 0 && crm_ann_is_paused($conn, $id)) {
-        return ['ok' => true, 'sent' => 0, 'failed' => 0, 'skipped' => 0, 'message' => 'paused'];
+    if ($conn->affected_rows === 0) {
+        return [
+            'ok' => true, 'sent' => 0, 'failed' => 0, 'skipped' => 0,
+            'message' => crm_ann_is_paused($conn, $id) ? 'paused' : 'already running or disabled',
+        ];
     }
 
     $template = (string) ($ann['message'] ?? '');
@@ -574,6 +586,7 @@ function crm_ann_run_one(mysqli $conn, array $ann, bool $force = false): array
     $sent = 0;
     $failed = 0;
     $skipped = 0;
+    $panelFailed = false;
     while ($remainingCap > 0 && $cursor !== null && $cursor !== '') {
         $dayBatch = [];
         foreach ($unsent as $phone => $reg) {
@@ -623,7 +636,23 @@ function crm_ann_run_one(mysqli $conn, array $ann, bool $force = false): array
                 crm_ann_record_send($conn, $id, $phone, (string) $reg['serial'], 'failed');
                 comms_insert($conn, $phone, 'outgoing', $body, 'sms', 'failed');
                 $failed++;
+                $remainingCap--;
+                $panelFailed = true;
                 error_log('[announcement] sms fail id=' . $id . ' phone=' . $phone . ' err=' . $result);
+            }
+            crm_ann_update_progress($conn, $id, [
+                'status' => $panelFailed ? 'paused' : 'running',
+                'preserve_pause' => true,
+                'cursor_date_jalali' => $cursor,
+                'eligible_count' => $eligible,
+                'last_success_count' => $sent,
+                'last_fail_count' => $failed,
+                'bump_sent' => $result === true ? 1 : 0,
+                'bump_fail' => $result === true ? 0 : 1,
+                'last_error' => $result === true ? null : (string) $result,
+            ]);
+            if ($panelFailed) {
+                break 2;
             }
             if ($delay > 0) {
                 for ($waited = 0; $waited < $delay; $waited++) {
@@ -659,7 +688,9 @@ function crm_ann_run_one(mysqli $conn, array $ann, bool $force = false): array
         $left++;
     }
     $livePaused = crm_ann_is_paused($conn, $id);
-    $finalStatus = $left <= 0 ? 'completed' : ($livePaused ? 'paused' : 'idle');
+    $finalStatus = $panelFailed || $livePaused
+        ? 'paused'
+        : ($left <= 0 ? 'completed' : 'idle');
     crm_ann_update_progress($conn, $id, [
         'status' => $finalStatus,
         'preserve_pause' => true,
@@ -667,8 +698,8 @@ function crm_ann_run_one(mysqli $conn, array $ann, bool $force = false): array
         'eligible_count' => $eligible,
         'last_success_count' => $sent,
         'last_fail_count' => $failed,
-        'bump_sent' => $sent,
-        'bump_fail' => $failed,
+        'bump_sent' => 0,
+        'bump_fail' => 0,
     ]);
 
     return [
@@ -690,6 +721,12 @@ function crm_ann_update_progress(mysqli $conn, int $id, array $fields): void
     $statusSql = !empty($fields['preserve_pause'])
         ? "IF(status = 'paused', 'paused', '$status')"
         : "'$status'";
+    $lastErrorSql = array_key_exists('last_error', $fields) && $fields['last_error'] !== null
+        ? "'" . $conn->real_escape_string(substr((string) $fields['last_error'], 0, 255)) . "'"
+        : 'NULL';
+    $lastErrorUpdate = array_key_exists('last_error', $fields)
+        ? ", last_error = $lastErrorSql"
+        : '';
     $cursor = $conn->real_escape_string((string) ($fields['cursor_date_jalali'] ?? ''));
     $eligible = (int) ($fields['eligible_count'] ?? 0);
     $lastOk = (int) ($fields['last_success_count'] ?? 0);
@@ -707,6 +744,7 @@ function crm_ann_update_progress(mysqli $conn, int $id, array $fields): void
         sent_count = COALESCE(sent_count,0) + $bumpSent,
         fail_count = COALESCE(fail_count,0) + $bumpFail,
         updated_at = $now
+        $lastErrorUpdate
         WHERE id = " . (int) $id;
     $conn->query($sql);
 }

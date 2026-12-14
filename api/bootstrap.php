@@ -1433,7 +1433,14 @@ function crm_send_panel_sms(string $phone, string $message) {
             'text' => $message,
             'isflash' => false,
         ];
-        $sms->SendSimpleSMS($data)->SendSimpleSMSResult;
+        $result = $sms->SendSimpleSMS($data)->SendSimpleSMSResult ?? null;
+        if (is_array($result)) {
+            $result = $result[0] ?? reset($result);
+        }
+        $code = is_scalar($result) ? trim((string) $result) : '';
+        if ($code === '' || (is_numeric($code) && (float) $code <= 0)) {
+            return 'Melipayamak rejected SMS: ' . ($code !== '' ? $code : 'empty response');
+        }
         return true;
     } catch (Throwable $e) {
         error_log('[crm_send_panel_sms] ' . $e->getMessage());
