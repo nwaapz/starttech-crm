@@ -202,6 +202,37 @@ function crm_handle_announcement_routes(mysqli $conn, string $method, string $pa
         json_out(crm_ann_to_api($fresh ?: $got));
     }
 
+    if (preg_match('#^/announcements/(\d+)/pause$#', $path, $m) && $method === 'POST') {
+        $id = (int) $m[1];
+        $got = $conn->query('SELECT * FROM club_announcements WHERE id = ' . $id)->fetch_assoc();
+        if (!$got) {
+            json_error('Not found', 404);
+        }
+        if ((string) ($got['status'] ?? '') === 'completed') {
+            json_error('Announcement is already completed', 409);
+        }
+        $body = body_json();
+        $paused = !empty($body['paused']);
+        $now = (int) round(microtime(true) * 1000);
+        $enabled = $paused ? (int) !empty($got['enabled']) : 1;
+        $status = $paused ? 'paused' : 'idle';
+        $stmt = $conn->prepare(
+            'UPDATE club_announcements SET enabled = ?, status = ?, updated_at = ? WHERE id = ?'
+        );
+        if (!$stmt) {
+            json_error('DB prepare failed: ' . $conn->error, 500);
+        }
+        $stmt->bind_param('isii', $enabled, $status, $now, $id);
+        if (!$stmt->execute()) {
+            $err = $stmt->error;
+            $stmt->close();
+            json_error('Pause update failed: ' . $err, 500);
+        }
+        $stmt->close();
+        $fresh = $conn->query('SELECT * FROM club_announcements WHERE id = ' . $id)->fetch_assoc();
+        json_out(crm_ann_to_api($fresh ?: $got));
+    }
+
     if (preg_match('#^/announcements/(\d+)/eligible$#', $path, $m) && $method === 'GET') {
         $id = (int) $m[1];
         $got = $conn->query('SELECT * FROM club_announcements WHERE id = ' . $id)->fetch_assoc();

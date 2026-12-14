@@ -398,6 +398,17 @@ function crm_ann_to_api(array $row): array
     ];
 }
 
+/** Return true when a live runner should stop before sending the next SMS. */
+function crm_ann_is_paused(mysqli $conn, int $id): bool
+{
+    $res = $conn->query('SELECT status FROM club_announcements WHERE id = ' . (int) $id . ' LIMIT 1');
+    if (!$res) {
+        return true;
+    }
+    $row = $res->fetch_assoc();
+    return !$row || (string) ($row['status'] ?? '') === 'paused';
+}
+
 /**
  * @return array{ok:bool,sent:int,failed:int,skipped:int,message?:string}
  */
@@ -465,11 +476,17 @@ function crm_ann_run_one(mysqli $conn, array $ann, bool $force = false): array
     }
 
     $nowMs = (int) round(microtime(true) * 1000);
-    $conn->query(
+    $claimCondition = " AND status <> 'paused'" . ($force ? '' : ' AND enabled = 1');
+    if (!$conn->query(
         "UPDATE club_announcements SET status = 'running', updated_at = " . $nowMs
         . ', eligible_count = ' . (int) $eligible
-        . ' WHERE id = ' . $id
-    );
+        . ' WHERE id = ' . $id . $claimCondition
+    )) {
+        return ['ok' => false, 'sent' => 0, 'failed' => 0, 'skipped' => 0, 'message' => 'claim failed'];
+    }
+    if ($conn->affected_rows === 0 && crm_ann_is_paused($conn, $id)) {
+        return ['ok' => true, 'sent' => 0, 'failed' => 0, 'skipped' => 0, 'message' => 'paused'];
+    }
 
     $template = (string) ($ann['message'] ?? '');
     $delay = max(0, (int) ($ann['delay_seconds'] ?? 0));
@@ -502,6 +519,9 @@ function crm_ann_run_one(mysqli $conn, array $ann, bool $force = false): array
             if ($remainingCap <= 0) {
                 break 2;
             }
+            if (crm_ann_is_paused($conn, $id)) {
+                break 2;
+            }
             unset($unsent[$phone]);
             if (crm_ann_already_sent($conn, $id, $phone)) {
                 $skipped++;
@@ -525,7 +545,12 @@ function crm_ann_run_one(mysqli $conn, array $ann, bool $force = false): array
                 error_log('[announcement] sms fail id=' . $id . ' phone=' . $phone . ' err=' . $result);
             }
             if ($delay > 0) {
-                sleep($delay);
+                for ($waited = 0; $waited < $delay; $waited++) {
+                    if (crm_ann_is_paused($conn, $id)) {
+                        break 3;
+                    }
+                    sleep(1);
+                }
             }
         }
 
@@ -552,9 +577,11 @@ function crm_ann_run_one(mysqli $conn, array $ann, bool $force = false): array
     foreach ($unsent as $_ignored) {
         $left++;
     }
-    $finalStatus = $left <= 0 ? 'completed' : (empty($ann['enabled']) ? 'paused' : 'idle');
+    $livePaused = crm_ann_is_paused($conn, $id);
+    $finalStatus = $left <= 0 ? 'completed' : ($livePaused ? 'paused' : 'idle');
     crm_ann_update_progress($conn, $id, [
         'status' => $finalStatus,
+        'preserve_pause' => true,
         'cursor_date_jalali' => $cursor ?: $ceiling,
         'eligible_count' => $eligible,
         'last_success_count' => $sent,
@@ -579,6 +606,9 @@ function crm_ann_update_progress(mysqli $conn, int $id, array $fields): void
     $now = (int) round(microtime(true) * 1000);
     $today = today_jalali_date();
     $status = $conn->real_escape_string((string) ($fields['status'] ?? 'idle'));
+    $statusSql = !empty($fields['preserve_pause'])
+        ? "IF(status = 'paused', 'paused', '$status')"
+        : "'$status'";
     $cursor = $conn->real_escape_string((string) ($fields['cursor_date_jalali'] ?? ''));
     $eligible = (int) ($fields['eligible_count'] ?? 0);
     $lastOk = (int) ($fields['last_success_count'] ?? 0);
@@ -586,7 +616,7 @@ function crm_ann_update_progress(mysqli $conn, int $id, array $fields): void
     $bumpSent = (int) ($fields['bump_sent'] ?? 0);
     $bumpFail = (int) ($fields['bump_fail'] ?? 0);
     $sql = "UPDATE club_announcements SET
-        status = '$status',
+        status = $statusSql,
         cursor_date_jalali = '$cursor',
         eligible_count = $eligible,
         last_run_at = $now,
