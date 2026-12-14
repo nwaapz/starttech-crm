@@ -12,6 +12,8 @@ function crm_ann_ensure_schema(mysqli $conn): void
             id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
             title VARCHAR(255) NOT NULL DEFAULT '',
             message TEXT NOT NULL,
+            city_filter VARCHAR(100) NOT NULL DEFAULT '',
+            phone_prefixes TEXT NOT NULL,
             ceiling_date_jalali VARCHAR(16) NOT NULL,
             cursor_date_jalali VARCHAR(16) NOT NULL,
             daily_cap INT NOT NULL DEFAULT 300,
@@ -32,6 +34,18 @@ function crm_ann_ensure_schema(mysqli $conn): void
     );
     if ($ok === false) {
         json_error('DB schema error (club_announcements): ' . $conn->error, 500);
+    }
+    if (!column_exists($conn, 'club_announcements', 'city_filter')) {
+        @$conn->query(
+            "ALTER TABLE club_announcements
+             ADD COLUMN city_filter VARCHAR(100) NOT NULL DEFAULT '' AFTER message"
+        );
+    }
+    if (!column_exists($conn, 'club_announcements', 'phone_prefixes')) {
+        @$conn->query(
+            "ALTER TABLE club_announcements
+             ADD COLUMN phone_prefixes TEXT NOT NULL AFTER city_filter"
+        );
     }
     $ok2 = $conn->query(
         "CREATE TABLE IF NOT EXISTS club_announcement_sends (
@@ -85,6 +99,36 @@ function crm_ann_norm_phone(string $phone): string
     return $digits;
 }
 
+function crm_ann_normalize_city(string $city): string
+{
+    $city = trim(str_replace("\u{200c}", ' ', $city));
+    $city = preg_replace('/\s+/u', ' ', $city) ?? $city;
+    $city = str_replace(['ي', 'ك', 'ة'], ['ی', 'ک', 'ه'], $city);
+    return mb_strtolower($city, 'UTF-8');
+}
+
+/** @return list<string> */
+function crm_ann_phone_prefixes(array $ann): array
+{
+    $raw = trim((string) ($ann['phone_prefixes'] ?? ''));
+    if ($raw === '') {
+        return [];
+    }
+    $decoded = json_decode($raw, true);
+    if (!is_array($decoded)) {
+        return [];
+    }
+    $prefixes = [];
+    foreach ($decoded as $prefix) {
+        $digits = str_replace(['۰','۱','۲','۳','۴','۵','۶','۷','۸','۹'], ['0','1','2','3','4','5','6','7','8','9'], trim((string) $prefix));
+        $digits = preg_replace('/\D/', '', $digits) ?? '';
+        if (strlen($digits) >= 2) {
+            $prefixes[$digits] = true;
+        }
+    }
+    return array_keys($prefixes);
+}
+
 function crm_ann_row_day(array $row): string
 {
     $jalali = '';
@@ -104,14 +148,16 @@ function crm_ann_row_day(array $row): string
  * Distinct phones whose latest registration Jalali day is on or before $ceiling.
  * @return array<string, array{phone:string,serial:string,km:string,date:string}>
  */
-function crm_ann_latest_by_phone(mysqli $conn, string $ceiling): array
+function crm_ann_latest_by_phone(mysqli $conn, string $ceiling, string $cityFilter = '', array $phonePrefixes = []): array
 {
     $table = serials_table($conn);
     $sql = 'SELECT serial, phone, km'
+        . (column_exists($conn, $table, 'city') ? ', city' : '')
         . (column_exists($conn, $table, 'date_jalali') ? ', date_jalali' : '')
         . (column_exists($conn, $table, 'time') ? ', time' : '')
         . " FROM `$table` WHERE " . is_registered_sql();
     $res = $conn->query($sql);
+    $cityFilter = crm_ann_normalize_city($cityFilter);
     $byPhone = [];
     if (!$res) {
         return [];
@@ -125,6 +171,7 @@ function crm_ann_latest_by_phone(mysqli $conn, string $ceiling): array
         if ($day === '' || $day > $ceiling) {
             continue;
         }
+        $city = trim((string) ($row['city'] ?? ''));
         $prev = $byPhone[$phone] ?? null;
         if ($prev === null || strcmp($day, (string) $prev['date']) > 0) {
             $km = '';
@@ -136,7 +183,34 @@ function crm_ann_latest_by_phone(mysqli $conn, string $ceiling): array
                 'serial' => (string) ($row['serial'] ?? ''),
                 'km' => $km,
                 'date' => $day,
+                'city' => $city,
             ];
+        }
+    }
+    foreach ($byPhone as $phone => $reg) {
+        if ($phonePrefixes !== []) {
+            $matchesPrefix = false;
+            foreach ($phonePrefixes as $prefix) {
+                if (strncmp($phone, $prefix, strlen($prefix)) === 0) {
+                    $matchesPrefix = true;
+                    break;
+                }
+            }
+            if (!$matchesPrefix) {
+                unset($byPhone[$phone]);
+                continue;
+            }
+        }
+        if ($cityFilter !== '') {
+            $city = trim((string) ($reg['city'] ?? ''));
+            $normalizedCity = crm_ann_normalize_city($city);
+            if ($normalizedCity === ''
+                || ($normalizedCity !== $cityFilter
+                    && !str_contains($normalizedCity, $cityFilter)
+                    && !str_contains($cityFilter, $normalizedCity))
+            ) {
+                unset($byPhone[$phone]);
+            }
         }
     }
     return $byPhone;
@@ -237,6 +311,8 @@ function crm_ann_to_api(array $row): array
         'id' => (int) ($row['id'] ?? 0),
         'title' => (string) ($row['title'] ?? ''),
         'message' => (string) ($row['message'] ?? ''),
+        'cityFilter' => trim((string) ($row['city_filter'] ?? '')),
+        'phonePrefixes' => crm_ann_phone_prefixes($row),
         'ceilingDateJalali' => (string) ($row['ceiling_date_jalali'] ?? ''),
         'cursorDateJalali' => (string) ($row['cursor_date_jalali'] ?? ''),
         'dailyCap' => $dailyCap,
@@ -273,7 +349,7 @@ function crm_ann_run_one(mysqli $conn, array $ann, bool $force = false): array
         return ['ok' => false, 'sent' => 0, 'failed' => 0, 'skipped' => 0, 'message' => 'invalid'];
     }
     $status = (string) ($ann['status'] ?? 'idle');
-    if ($status === 'completed') {
+    if ($status === 'completed' && !$force) {
         return ['ok' => true, 'sent' => 0, 'failed' => 0, 'skipped' => 0, 'message' => 'completed'];
     }
     if (empty($ann['enabled']) && !$force) {
@@ -302,7 +378,9 @@ function crm_ann_run_one(mysqli $conn, array $ann, bool $force = false): array
         ];
     }
 
-    $byPhone = crm_ann_latest_by_phone($conn, $ceiling);
+    $cityFilter = trim((string) ($ann['city_filter'] ?? ''));
+    $phonePrefixes = crm_ann_phone_prefixes($ann);
+    $byPhone = crm_ann_latest_by_phone($conn, $ceiling, $cityFilter, $phonePrefixes);
     $eligible = count($byPhone);
     $ledger = crm_ann_sent_phones($conn, $id);
     $unsent = [];
