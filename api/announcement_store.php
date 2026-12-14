@@ -40,12 +40,33 @@ function crm_ann_parse_body(array $body): array
             }
         }
     }
+    $serialGroupIds = null;
+    if (array_key_exists('serialGroupIds', $body) || array_key_exists('serial_group_ids', $body)) {
+        $rawGroupIds = $body['serialGroupIds'] ?? $body['serial_group_ids'] ?? null;
+        if (is_string($rawGroupIds)) {
+            $decoded = json_decode($rawGroupIds, true);
+            $rawGroupIds = is_array($decoded) ? $decoded : [];
+        }
+        if (is_array($rawGroupIds)) {
+            $serialGroupIds = [];
+            foreach ($rawGroupIds as $groupId) {
+                $groupId = (int) $groupId;
+                if ($groupId > 0) {
+                    $serialGroupIds[$groupId] = true;
+                }
+            }
+            $serialGroupIds = array_keys($serialGroupIds);
+        }
+    }
     return [
         'title' => trim((string) ($body['title'] ?? '')),
         'message' => $message,
         'provinceId' => $provinceId,
         'cityFilter' => trim((string) ($body['cityFilter'] ?? $body['city_filter'] ?? '')),
         'phonePrefixesJson' => json_encode(array_keys($phonePrefixes), JSON_UNESCAPED_UNICODE),
+        'serialGroupIdsJson' => $serialGroupIds === null
+            ? null
+            : json_encode(array_values($serialGroupIds), JSON_UNESCAPED_UNICODE),
         'ceiling' => $ceiling,
         'dailyCap' => max(1, min(10000, (int) ($body['dailyCap'] ?? $body['daily_cap'] ?? 300))),
         'delaySeconds' => max(0, min(120, (int) ($body['delaySeconds'] ?? $body['delay_seconds'] ?? 2))),
@@ -77,20 +98,21 @@ function crm_handle_announcement_routes(mysqli $conn, string $method, string $pa
         $now = (int) round(microtime(true) * 1000);
         $stmt = $conn->prepare(
             'INSERT INTO club_announcements
-                (title, message, province_filter, city_filter, phone_prefixes, ceiling_date_jalali, cursor_date_jalali, daily_cap, delay_seconds,
+                (title, message, province_filter, city_filter, phone_prefixes, serial_group_ids, ceiling_date_jalali, cursor_date_jalali, daily_cap, delay_seconds,
                  enabled, status, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
         );
         if (!$stmt) {
             json_error('DB prepare failed: ' . $conn->error, 500);
         }
         $stmt->bind_param(
-            'sssssssiiisii',
+            'ssssssssiiisii',
             $parsed['title'],
             $parsed['message'],
             $parsed['provinceId'],
             $parsed['cityFilter'],
             $parsed['phonePrefixesJson'],
+            $parsed['serialGroupIdsJson'],
             $parsed['ceiling'],
             $parsed['ceiling'],
             $parsed['dailyCap'],
@@ -141,7 +163,7 @@ function crm_handle_announcement_routes(mysqli $conn, string $method, string $pa
             }
             $stmt = $conn->prepare(
                 'UPDATE club_announcements SET
-                    title=?, message=?, province_filter=?, city_filter=?, phone_prefixes=?, ceiling_date_jalali=?, cursor_date_jalali=?,
+                    title=?, message=?, province_filter=?, city_filter=?, phone_prefixes=?, serial_group_ids=?, ceiling_date_jalali=?, cursor_date_jalali=?,
                     daily_cap=?, delay_seconds=?, enabled=?, status=?, updated_at=?
                  WHERE id=?'
             );
@@ -149,12 +171,13 @@ function crm_handle_announcement_routes(mysqli $conn, string $method, string $pa
                 json_error('DB prepare failed: ' . $conn->error, 500);
             }
             $stmt->bind_param(
-                'sssssssiiisii',
+                'ssssssssiiisii',
                 $parsed['title'],
                 $parsed['message'],
                 $parsed['provinceId'],
                 $parsed['cityFilter'],
                 $parsed['phonePrefixesJson'],
+                $parsed['serialGroupIdsJson'],
                 $parsed['ceiling'],
                 $cursor,
                 $parsed['dailyCap'],
@@ -249,7 +272,8 @@ function crm_handle_announcement_routes(mysqli $conn, string $method, string $pa
             trim((string) ($got['province_filter'] ?? '')),
             trim((string) ($got['city_filter'] ?? '')),
             crm_ann_phone_prefixes($got),
-            true
+            true,
+            crm_ann_serial_group_ids($got)
         );
         uasort($eligible, static function (array $a, array $b): int {
             $byDate = strcmp((string) ($b['date'] ?? ''), (string) ($a['date'] ?? ''));

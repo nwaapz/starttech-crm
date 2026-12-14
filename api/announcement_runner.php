@@ -15,6 +15,7 @@ function crm_ann_ensure_schema(mysqli $conn): void
             province_filter VARCHAR(64) NOT NULL DEFAULT '',
             city_filter VARCHAR(100) NOT NULL DEFAULT '',
             phone_prefixes TEXT NOT NULL,
+            serial_group_ids TEXT DEFAULT NULL,
             ceiling_date_jalali VARCHAR(16) NOT NULL,
             cursor_date_jalali VARCHAR(16) NOT NULL,
             daily_cap INT NOT NULL DEFAULT 300,
@@ -52,6 +53,12 @@ function crm_ann_ensure_schema(mysqli $conn): void
         @$conn->query(
             "ALTER TABLE club_announcements
              ADD COLUMN phone_prefixes TEXT NOT NULL AFTER city_filter"
+        );
+    }
+    if (!column_exists($conn, 'club_announcements', 'serial_group_ids')) {
+        @$conn->query(
+            "ALTER TABLE club_announcements
+             ADD COLUMN serial_group_ids TEXT DEFAULT NULL AFTER phone_prefixes"
         );
     }
     $ok2 = $conn->query(
@@ -212,14 +219,20 @@ function crm_ann_latest_by_phone(
     string $provinceId = '',
     string $cityFilter = '',
     array $phonePrefixes = [],
-    bool $failOnQueryError = false
+    bool $failOnQueryError = false,
+    ?array $serialGroupIds = null
 ): array
 {
+    if ($serialGroupIds !== null && $serialGroupIds === []) {
+        return [];
+    }
     $table = serials_table($conn);
     $sql = 'SELECT serial, phone, km'
         . (column_exists($conn, $table, 'city') ? ', city' : '')
         . (column_exists($conn, $table, 'date_jalali') ? ', date_jalali' : '')
         . (column_exists($conn, $table, 'time') ? ', time' : '')
+        . (column_exists($conn, $table, 'lan_group_id') ? ', lan_group_id' : '')
+        . (column_exists($conn, $table, 'category') ? ', category' : '')
         . " FROM `$table` WHERE " . is_registered_sql();
     $res = $conn->query($sql);
     $byPhone = [];
@@ -236,6 +249,9 @@ function crm_ann_latest_by_phone(
         }
         $day = crm_ann_row_day($row);
         if ($day === '' || $day > $ceiling) {
+            continue;
+        }
+        if ($serialGroupIds !== null && !crm_ann_row_in_selected_group($conn, $row, $serialGroupIds)) {
             continue;
         }
         $city = trim((string) ($row['city'] ?? ''));
@@ -278,6 +294,55 @@ function crm_ann_latest_by_phone(
         }
     }
     return $byPhone;
+}
+
+/** Match real serial_groups cards and the two legacy inventory cards exposed by the UI. */
+function crm_ann_row_in_selected_group(mysqli $conn, array $row, array $selectedIds): bool
+{
+    static $groupIds = null;
+    if ($groupIds === null) {
+        $groupIds = [];
+        if (table_exists($conn, 'serial_groups')) {
+            $res = $conn->query('SELECT id FROM serial_groups');
+            if ($res) {
+                while ($group = $res->fetch_assoc()) {
+                    $groupIds[(int) $group['id']] = true;
+                }
+            }
+        }
+    }
+
+    $rowGroupId = (int) ($row['lan_group_id'] ?? 0);
+    if ($rowGroupId > 0 && isset($groupIds[$rowGroupId])) {
+        return in_array($rowGroupId, $selectedIds, true);
+    }
+
+    $category = (string) ($row['category'] ?? 'end_user_client');
+    $legacyId = $category === 'seller_to_end_user'
+        ? (defined('SW_LEGACY_SELLER_GROUP_ID') ? SW_LEGACY_SELLER_GROUP_ID : 900002)
+        : (defined('SW_LEGACY_CLIENT_GROUP_ID') ? SW_LEGACY_CLIENT_GROUP_ID : 900001);
+    return in_array($legacyId, $selectedIds, true);
+}
+
+/** @return list<int>|null Null means no group filter (legacy announcements). */
+function crm_ann_serial_group_ids(array $ann): ?array
+{
+    $raw = $ann['serial_group_ids'] ?? null;
+    if ($raw === null || trim((string) $raw) === '') {
+        return null;
+    }
+    $decoded = is_array($raw) ? $raw : json_decode((string) $raw, true);
+    if (!is_array($decoded)) {
+        return [];
+    }
+    $ids = [];
+    foreach ($decoded as $id) {
+        $id = (int) $id;
+        if ($id > 0) {
+            $ids[$id] = true;
+        }
+    }
+    return array_map('intval', array_keys($ids));
 }
 
 function crm_ann_count_sent_today(mysqli $conn, int $id): int
@@ -378,6 +443,7 @@ function crm_ann_to_api(array $row): array
         'provinceId' => trim((string) ($row['province_filter'] ?? '')),
         'cityFilter' => trim((string) ($row['city_filter'] ?? '')),
         'phonePrefixes' => crm_ann_phone_prefixes($row),
+        'serialGroupIds' => crm_ann_serial_group_ids($row),
         'ceilingDateJalali' => (string) ($row['ceiling_date_jalali'] ?? ''),
         'cursorDateJalali' => (string) ($row['cursor_date_jalali'] ?? ''),
         'dailyCap' => $dailyCap,
@@ -457,7 +523,16 @@ function crm_ann_run_one(mysqli $conn, array $ann, bool $force = false): array
     $provinceId = trim((string) ($ann['province_filter'] ?? ''));
     $cityFilter = trim((string) ($ann['city_filter'] ?? ''));
     $phonePrefixes = crm_ann_phone_prefixes($ann);
-    $byPhone = crm_ann_latest_by_phone($conn, $ceiling, $provinceId, $cityFilter, $phonePrefixes);
+    $serialGroupIds = crm_ann_serial_group_ids($ann);
+    $byPhone = crm_ann_latest_by_phone(
+        $conn,
+        $ceiling,
+        $provinceId,
+        $cityFilter,
+        $phonePrefixes,
+        false,
+        $serialGroupIds
+    );
     $eligible = count($byPhone);
     $ledger = crm_ann_sent_phones($conn, $id);
     $unsent = [];
