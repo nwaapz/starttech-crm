@@ -145,7 +145,9 @@ function crm_ann_city_matches_location(string $storedCity, string $provinceId, s
                 return false;
             }
         }
-        return $stored === $target || str_contains($stored, $target) || str_contains($target, $stored);
+        return $stored === $target
+            || strpos($stored, $target) !== false
+            || strpos($target, $stored) !== false;
     }
     if ($province === null) {
         return false;
@@ -154,7 +156,9 @@ function crm_ann_city_matches_location(string $storedCity, string $provinceId, s
     $locations[] = (string) ($province['name'] ?? '');
     foreach ($locations as $location) {
         $target = crm_ann_normalize_city((string) $location);
-        if ($target !== '' && (str_contains($stored, $target) || str_contains($target, $stored))) {
+        if ($target !== ''
+            && (strpos($stored, $target) !== false || strpos($target, $stored) !== false)
+        ) {
             return true;
         }
     }

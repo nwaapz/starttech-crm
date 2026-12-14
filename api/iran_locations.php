@@ -59,7 +59,7 @@ function iran_city_matches(?string $storedCity, string $targetCity): bool
     if ($stored === $target) {
         return true;
     }
-    return str_contains($stored, $target) || str_contains($target, $stored);
+    return strpos($stored, $target) !== false || strpos($target, $stored) !== false;
 }
 
 /** @return array{id:string,name:string,cities:list<string>}|null */
