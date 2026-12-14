@@ -16,6 +16,13 @@ function crm_ann_parse_body(array $body): array
     if ($message === '') {
         json_error('متن اطلاعیه الزامی است', 400);
     }
+    $provinceId = trim((string) ($body['provinceId'] ?? $body['province_id'] ?? ''));
+    if ($provinceId !== '') {
+        require_once __DIR__ . '/iran_locations.php';
+        if (iran_province_by_id($provinceId) === null) {
+            json_error('استان انتخاب‌شده معتبر نیست', 400);
+        }
+    }
     $enabled = array_key_exists('enabled', $body) ? (bool) $body['enabled'] : true;
     $status = $enabled ? 'idle' : 'paused';
     $phonePrefixes = [];
@@ -36,6 +43,7 @@ function crm_ann_parse_body(array $body): array
     return [
         'title' => trim((string) ($body['title'] ?? '')),
         'message' => $message,
+        'provinceId' => $provinceId,
         'cityFilter' => trim((string) ($body['cityFilter'] ?? $body['city_filter'] ?? '')),
         'phonePrefixesJson' => json_encode(array_keys($phonePrefixes), JSON_UNESCAPED_UNICODE),
         'ceiling' => $ceiling,
@@ -69,17 +77,18 @@ function crm_handle_announcement_routes(mysqli $conn, string $method, string $pa
         $now = (int) round(microtime(true) * 1000);
         $stmt = $conn->prepare(
             'INSERT INTO club_announcements
-                (title, message, city_filter, phone_prefixes, ceiling_date_jalali, cursor_date_jalali, daily_cap, delay_seconds,
+                (title, message, province_filter, city_filter, phone_prefixes, ceiling_date_jalali, cursor_date_jalali, daily_cap, delay_seconds,
                  enabled, status, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
         );
         if (!$stmt) {
             json_error('DB prepare failed: ' . $conn->error, 500);
         }
         $stmt->bind_param(
-            'ssssssiiisii',
+            'sssssssiiisii',
             $parsed['title'],
             $parsed['message'],
+            $parsed['provinceId'],
             $parsed['cityFilter'],
             $parsed['phonePrefixesJson'],
             $parsed['ceiling'],
@@ -132,7 +141,7 @@ function crm_handle_announcement_routes(mysqli $conn, string $method, string $pa
             }
             $stmt = $conn->prepare(
                 'UPDATE club_announcements SET
-                    title=?, message=?, city_filter=?, phone_prefixes=?, ceiling_date_jalali=?, cursor_date_jalali=?,
+                    title=?, message=?, province_filter=?, city_filter=?, phone_prefixes=?, ceiling_date_jalali=?, cursor_date_jalali=?,
                     daily_cap=?, delay_seconds=?, enabled=?, status=?, updated_at=?
                  WHERE id=?'
             );
@@ -140,9 +149,10 @@ function crm_handle_announcement_routes(mysqli $conn, string $method, string $pa
                 json_error('DB prepare failed: ' . $conn->error, 500);
             }
             $stmt->bind_param(
-                'ssssssiiisii',
+                'sssssssiiisii',
                 $parsed['title'],
                 $parsed['message'],
+                $parsed['provinceId'],
                 $parsed['cityFilter'],
                 $parsed['phonePrefixesJson'],
                 $parsed['ceiling'],
