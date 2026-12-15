@@ -275,6 +275,10 @@ function crm_handle_announcement_routes(mysqli $conn, string $method, string $pa
         }
         $stmt->close();
         crm_ann_log($conn, $id, $paused ? 'paused' : 'resumed', $paused ? 'Sending paused by user' : 'Sending resumed by user');
+        if (!$paused) {
+            $fresh = $conn->query('SELECT * FROM club_announcements WHERE id = ' . $id)->fetch_assoc();
+            crm_ann_run_one($conn, $fresh ?: $got, true);
+        }
         $fresh = $conn->query('SELECT * FROM club_announcements WHERE id = ' . $id)->fetch_assoc();
         json_out(crm_ann_to_api($fresh ?: $got));
     }

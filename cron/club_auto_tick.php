@@ -4,8 +4,7 @@
  *
  * Sends via Melipayamak (crm_send_panel_sms). Completely separate from the Android app SMS pipeline.
  *
- * Crontab example (every 5 minutes; set host TZ to Asia/Tehran or rely on script timezone):
- *   */5 * * * * /usr/bin/php /path/to/crm-php/cron/club_auto_tick.php >> /path/to/logs/club_auto.log 2>&1
+ * Crontab: run every five minutes; set host TZ to Asia/Tehran or rely on script timezone.
  *
  * Manual:
  *   php cron/club_auto_tick.php
@@ -19,7 +18,6 @@ $root = dirname(__DIR__);
 require_once $root . '/api/bootstrap.php';
 require_once $root . '/api/settings_store.php';
 require_once $root . '/api/club_auto_runner.php';
-require_once $root . '/api/announcement_runner.php';
 
 date_default_timezone_set('Asia/Tehran');
 
@@ -51,9 +49,8 @@ if ($forceRuleId !== null) {
 }
 
 $summary = crm_club_run_due_rules($conn);
-$announcements = crm_ann_tick_all($conn);
 echo '[' . $started . '] ' . json_encode(
-    $summary + ['announcements' => $announcements],
+    $summary,
     JSON_UNESCAPED_UNICODE
 ) . "\n";
 exit(0);

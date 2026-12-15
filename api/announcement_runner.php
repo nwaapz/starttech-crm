@@ -575,7 +575,8 @@ function crm_ann_run_one(mysqli $conn, array $ann, bool $force = false): array
     }
 
     $lockName = 'crm_ann_' . $id;
-    $lockResult = $conn->query("SELECT GET_LOCK('$lockName', 0) AS acquired");
+    $lockWait = $force ? 30 : 0;
+    $lockResult = $conn->query("SELECT GET_LOCK('$lockName', $lockWait) AS acquired");
     $lockRow = $lockResult ? $lockResult->fetch_assoc() : null;
     if ((int) ($lockRow['acquired'] ?? 0) !== 1) {
         crm_ann_log($conn, $id, 'skipped', 'Another sender is still active');
@@ -820,21 +821,4 @@ function crm_ann_update_progress(mysqli $conn, int $id, array $fields): void
         $lastErrorUpdate
         WHERE id = " . (int) $id;
     $conn->query($sql);
-}
-
-function crm_ann_tick_all(mysqli $conn): array
-{
-    crm_ann_ensure_schema($conn);
-    $res = $conn->query(
-        "SELECT * FROM club_announcements
-         WHERE enabled = 1 AND status <> 'completed'
-         ORDER BY id ASC"
-    );
-    $out = [];
-    if ($res) {
-        while ($row = $res->fetch_assoc()) {
-            $out[] = array_merge(['announcementId' => (int) $row['id']], crm_ann_run_one($conn, $row, false));
-        }
-    }
-    return $out;
 }
