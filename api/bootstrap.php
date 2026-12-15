@@ -1434,12 +1434,21 @@ function crm_send_panel_sms(string $phone, string $message) {
             'isflash' => false,
         ];
         $result = $sms->SendSimpleSMS($data)->SendSimpleSMSResult ?? null;
+        // SOAP represents ArrayOfString as an object, even for one recipient.
+        if (is_object($result)) {
+            $result = $result->string ?? null;
+        } elseif (is_array($result) && array_key_exists('string', $result)) {
+            $result = $result['string'];
+        }
         if (is_array($result)) {
             $result = $result[0] ?? reset($result);
         }
         $code = is_scalar($result) ? trim((string) $result) : '';
-        if ($code === '' || (is_numeric($code) && (float) $code <= 0)) {
-            return 'Melipayamak rejected SMS: ' . ($code !== '' ? $code : 'empty response');
+        if ($code === '') {
+            return 'Melipayamak returned no send result; acceptance unknown';
+        }
+        if (is_numeric($code) && (float) $code <= 0) {
+            return 'Melipayamak rejected SMS: ' . $code;
         }
         return true;
     } catch (Throwable $e) {
