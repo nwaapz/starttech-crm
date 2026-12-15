@@ -209,6 +209,7 @@ function crm_handle_announcement_routes(mysqli $conn, string $method, string $pa
                 json_error('Not found', 404);
             }
             $conn->query('DELETE FROM club_announcement_sends WHERE announcement_id = ' . $id);
+            $conn->query('DELETE FROM club_announcement_exclusions WHERE announcement_id = ' . $id);
             $conn->query('DELETE FROM club_announcement_events WHERE announcement_id = ' . $id);
             http_response_code(204);
             exit;
@@ -288,6 +289,64 @@ function crm_handle_announcement_routes(mysqli $conn, string $method, string $pa
         json_out(crm_ann_to_api($fresh ?: $got));
     }
 
+    if (preg_match('#^/announcements/(\d+)/exclusions$#', $path, $m) && $method === 'POST') {
+        $id = (int) $m[1];
+        $got = $conn->query('SELECT id FROM club_announcements WHERE id = ' . $id)->fetch_assoc();
+        if (!$got) {
+            json_error('Not found', 404);
+        }
+        $body = body_json();
+        $phone = crm_ann_norm_phone((string) ($body['phone'] ?? ''));
+        if (!preg_match('/^09\d{9}$/', $phone)) {
+            json_error('شماره تلفن معتبر نیست', 400);
+        }
+        $excluded = !empty($body['excluded']);
+        if (!crm_ann_acquire_phone_lock($conn, $id, $phone)) {
+            json_error('وضعیت ارسال این شماره در حال تغییر است؛ دوباره تلاش کنید', 409);
+        }
+        try {
+            if ($excluded) {
+                if (crm_ann_already_attempted($conn, $id, $phone)) {
+                    json_error('برای این شماره ارسال شروع شده و دیگر نمی‌توان آن را مستثنا کرد', 409);
+                }
+                $stmt = $conn->prepare(
+                    'INSERT IGNORE INTO club_announcement_exclusions (announcement_id, phone, created_at)
+                     VALUES (?, ?, ?)'
+                );
+                if (!$stmt) {
+                    json_error('DB prepare failed: ' . $conn->error, 500);
+                }
+                $createdAt = (int) round(microtime(true) * 1000);
+                $stmt->bind_param('isi', $id, $phone, $createdAt);
+                if (!$stmt->execute()) {
+                    $err = $stmt->error;
+                    $stmt->close();
+                    json_error('Could not exclude recipient: ' . $err, 500);
+                }
+                $stmt->close();
+                crm_ann_log($conn, $id, 'excluded', 'Campaign exclusion for ***' . substr($phone, -4));
+            } else {
+                $stmt = $conn->prepare(
+                    'DELETE FROM club_announcement_exclusions WHERE announcement_id = ? AND phone = ?'
+                );
+                if (!$stmt) {
+                    json_error('DB prepare failed: ' . $conn->error, 500);
+                }
+                $stmt->bind_param('is', $id, $phone);
+                if (!$stmt->execute()) {
+                    $err = $stmt->error;
+                    $stmt->close();
+                    json_error('Could not restore recipient: ' . $err, 500);
+                }
+                $stmt->close();
+                crm_ann_log($conn, $id, 'inclusion_restored', 'Campaign exclusion removed for ***' . substr($phone, -4));
+            }
+        } finally {
+            crm_ann_release_phone_lock($conn, $id, $phone);
+        }
+        json_out(['ok' => true, 'phone' => $phone, 'excluded' => $excluded]);
+    }
+
     if (preg_match('#^/announcements/(\d+)/eligible$#', $path, $m) && $method === 'GET') {
         $id = (int) $m[1];
         $got = $conn->query('SELECT * FROM club_announcements WHERE id = ' . $id)->fetch_assoc();
@@ -343,6 +402,15 @@ function crm_handle_announcement_routes(mysqli $conn, string $method, string $pa
         }
         $stmt->close();
 
+        $excludedPhones = crm_ann_excluded_phones($conn, $id);
+        $availableTotal = 0;
+        foreach ($eligible as $eligibleItem) {
+            $eligiblePhone = (string) ($eligibleItem['phone'] ?? '');
+            if (!isset($excludedPhones[$eligiblePhone]) && !isset($sendStatuses[$eligiblePhone])) {
+                $availableTotal++;
+            }
+        }
+
         $items = [];
         foreach ($pageItems as $item) {
             $phone = (string) $item['phone'];
@@ -351,10 +419,19 @@ function crm_handle_announcement_routes(mysqli $conn, string $method, string $pa
                 'serial' => (string) ($item['serial'] ?? ''),
                 'city' => (string) ($item['city'] ?? ''),
                 'registrationDateJalali' => (string) ($item['date'] ?? ''),
-                'status' => $sendStatuses[$phone] ?? 'pending',
+                'status' => isset($excludedPhones[$phone])
+                    ? 'excluded'
+                    : ($sendStatuses[$phone] ?? 'pending'),
+                'excluded' => isset($excludedPhones[$phone]),
             ];
         }
-        json_out(['items' => $items, 'total' => $total, 'page' => $page, 'limit' => $limit]);
+        json_out([
+            'items' => $items,
+            'total' => $total,
+            'availableTotal' => $availableTotal,
+            'page' => $page,
+            'limit' => $limit,
+        ]);
     }
 
     if (preg_match('#^/announcements/(\d+)/sends$#', $path, $m) && $method === 'GET') {

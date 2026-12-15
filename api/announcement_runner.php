@@ -81,6 +81,19 @@ function crm_ann_ensure_schema(mysqli $conn): void
     if ($ok2 === false) {
         json_error('DB schema error (club_announcement_sends): ' . $conn->error, 500);
     }
+    $okExclusions = $conn->query(
+        "CREATE TABLE IF NOT EXISTS club_announcement_exclusions (
+            id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+            announcement_id BIGINT NOT NULL,
+            phone VARCHAR(32) NOT NULL,
+            created_at BIGINT NOT NULL,
+            UNIQUE KEY uq_ann_exclusion_phone (announcement_id, phone),
+            INDEX idx_ann_exclusions (announcement_id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
+    );
+    if ($okExclusions === false) {
+        json_error('DB schema error (club_announcement_exclusions): ' . $conn->error, 500);
+    }
     $ok3 = $conn->query(
         "CREATE TABLE IF NOT EXISTS club_announcement_events (
             id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
@@ -424,6 +437,69 @@ function crm_ann_sent_phones(mysqli $conn, int $id): array
     return $out;
 }
 
+/** @return array<string, true> */
+function crm_ann_excluded_phones(mysqli $conn, int $id): array
+{
+    $out = [];
+    $stmt = $conn->prepare(
+        'SELECT phone FROM club_announcement_exclusions WHERE announcement_id = ?'
+    );
+    if (!$stmt) return $out;
+    $stmt->bind_param('i', $id);
+    $stmt->execute();
+    $res = $stmt->get_result();
+    if ($res) {
+        while ($row = $res->fetch_assoc()) {
+            $phone = (string) ($row['phone'] ?? '');
+            if ($phone !== '') $out[$phone] = true;
+        }
+    }
+    $stmt->close();
+    return $out;
+}
+
+function crm_ann_is_excluded(mysqli $conn, int $id, string $phone): bool
+{
+    $stmt = $conn->prepare(
+        'SELECT id FROM club_announcement_exclusions WHERE announcement_id = ? AND phone = ? LIMIT 1'
+    );
+    if (!$stmt) return false;
+    $stmt->bind_param('is', $id, $phone);
+    $stmt->execute();
+    $res = $stmt->get_result();
+    $excluded = $res && $res->fetch_assoc();
+    $stmt->close();
+    return (bool) $excluded;
+}
+
+function crm_ann_phone_lock_name(int $id, string $phone): string
+{
+    return 'crm_ann_rcpt_' . substr(hash('sha256', $id . ':' . $phone), 0, 44);
+}
+
+function crm_ann_acquire_phone_lock(mysqli $conn, int $id, string $phone, int $wait = 5): bool
+{
+    $name = crm_ann_phone_lock_name($id, $phone);
+    $stmt = $conn->prepare('SELECT GET_LOCK(?, ?) AS acquired');
+    if (!$stmt) return false;
+    $stmt->bind_param('si', $name, $wait);
+    $stmt->execute();
+    $res = $stmt->get_result();
+    $row = $res ? $res->fetch_assoc() : null;
+    $stmt->close();
+    return (int) ($row['acquired'] ?? 0) === 1;
+}
+
+function crm_ann_release_phone_lock(mysqli $conn, int $id, string $phone): void
+{
+    $name = crm_ann_phone_lock_name($id, $phone);
+    $stmt = $conn->prepare('SELECT RELEASE_LOCK(?)');
+    if (!$stmt) return;
+    $stmt->bind_param('s', $name);
+    $stmt->execute();
+    $stmt->close();
+}
+
 function crm_ann_already_attempted(mysqli $conn, int $id, string $phone): bool
 {
     $stmt = $conn->prepare(
@@ -598,6 +674,10 @@ function crm_ann_run_one(mysqli $conn, array $ann, bool $force = false): array
         false,
         $serialGroupIds
     );
+    $excludedPhones = crm_ann_excluded_phones($conn, $id);
+    foreach ($excludedPhones as $phone => $_excluded) {
+        unset($byPhone[$phone]);
+    }
     $eligible = count($byPhone);
     $ledger = crm_ann_sent_phones($conn, $id);
     $unsent = [];
@@ -677,17 +757,35 @@ function crm_ann_run_one(mysqli $conn, array $ann, bool $force = false): array
                 break 2;
             }
             unset($unsent[$phone]);
-            if (crm_ann_already_attempted($conn, $id, $phone)) {
+            if (!crm_ann_acquire_phone_lock($conn, $id, $phone)) {
                 $skipped++;
-                crm_ann_log($conn, $id, 'skipped', 'Already attempted ***' . substr($phone, -4));
+                crm_ann_log($conn, $id, 'skipped', 'Could not lock ***' . substr($phone, -4));
                 continue;
             }
-            $body = crm_club_apply_placeholders($template, $reg);
-            if (trim($body) === '') {
-                $skipped++;
-                continue;
+            $body = '';
+            $reserved = false;
+            try {
+                if (crm_ann_is_excluded($conn, $id, $phone)) {
+                    $eligible = max(0, $eligible - 1);
+                    $skipped++;
+                    crm_ann_log($conn, $id, 'skipped', 'Campaign-excluded ***' . substr($phone, -4));
+                    continue;
+                }
+                if (crm_ann_already_attempted($conn, $id, $phone)) {
+                    $skipped++;
+                    crm_ann_log($conn, $id, 'skipped', 'Already attempted ***' . substr($phone, -4));
+                    continue;
+                }
+                $body = crm_club_apply_placeholders($template, $reg);
+                if (trim($body) === '') {
+                    $skipped++;
+                    continue;
+                }
+                $reserved = crm_ann_reserve_phone($conn, $id, $phone, (string) $reg['serial']);
+            } finally {
+                crm_ann_release_phone_lock($conn, $id, $phone);
             }
-            if (!crm_ann_reserve_phone($conn, $id, $phone, (string) $reg['serial'])) {
+            if (!$reserved) {
                 $skipped++;
                 crm_ann_log($conn, $id, 'skipped', 'Could not reserve ***' . substr($phone, -4));
                 continue;
