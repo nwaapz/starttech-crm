@@ -222,6 +222,11 @@ function crm_handle_announcement_routes(mysqli $conn, string $method, string $pa
             json_error('Not found', 404);
         }
         crm_ann_log($conn, $id, 'send_now', 'Send now clicked');
+        // Let polling GET requests using this admin session read the progress
+        // while the synchronous Melipayamak loop is running.
+        if (session_status() === PHP_SESSION_ACTIVE) {
+            session_write_close();
+        }
         crm_ann_run_one($conn, $got, true);
         $fresh = $conn->query('SELECT * FROM club_announcements WHERE id = ' . $id)->fetch_assoc();
         json_out(crm_ann_to_api($fresh ?: $got));
