@@ -357,21 +357,37 @@ function crm_handle_announcement_routes(mysqli $conn, string $method, string $pa
         if ($ceiling === '') {
             json_error('Announcement has an invalid ceiling date', 500);
         }
-        $eligible = crm_ann_latest_by_phone(
-            $conn,
+        $provinceId = trim((string) ($got['province_filter'] ?? ''));
+        $cityFilter = trim((string) ($got['city_filter'] ?? ''));
+        $phonePrefixes = crm_ann_phone_prefixes($got);
+        $serialGroupIds = crm_ann_serial_group_ids($got);
+        $cacheKey = 'ann_eligible_' . $id . '_' . md5(json_encode([
+            $got['updated_at'] ?? 0,
             $ceiling,
-            trim((string) ($got['province_filter'] ?? '')),
-            trim((string) ($got['city_filter'] ?? '')),
-            crm_ann_phone_prefixes($got),
-            true,
-            crm_ann_serial_group_ids($got)
-        );
-        uasort($eligible, static function (array $a, array $b): int {
-            $byDate = strcmp((string) ($b['date'] ?? ''), (string) ($a['date'] ?? ''));
-            return $byDate !== 0
-                ? $byDate
-                : strcmp((string) ($a['phone'] ?? ''), (string) ($b['phone'] ?? ''));
-        });
+            $provinceId,
+            $cityFilter,
+            $phonePrefixes,
+            $serialGroupIds,
+        ], JSON_UNESCAPED_UNICODE));
+        $eligible = crm_cache_get($cacheKey, 20);
+        if (!is_array($eligible)) {
+            $eligible = crm_ann_latest_by_phone(
+                $conn,
+                $ceiling,
+                $provinceId,
+                $cityFilter,
+                $phonePrefixes,
+                true,
+                $serialGroupIds
+            );
+            uasort($eligible, static function (array $a, array $b): int {
+                $byDate = strcmp((string) ($b['date'] ?? ''), (string) ($a['date'] ?? ''));
+                return $byDate !== 0
+                    ? $byDate
+                    : strcmp((string) ($a['phone'] ?? ''), (string) ($b['phone'] ?? ''));
+            });
+            crm_cache_set($cacheKey, $eligible);
+        }
 
         $page = max(1, (int) ($_GET['page'] ?? 1));
         $limit = max(1, min(100, (int) ($_GET['limit'] ?? 50)));

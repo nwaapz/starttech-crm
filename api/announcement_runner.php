@@ -279,18 +279,53 @@ function crm_ann_latest_by_phone(
         return [];
     }
     $table = serials_table($conn);
-    $sql = 'SELECT serial, phone, km'
-        . (column_exists($conn, $table, 'city') ? ', city' : '')
-        . (column_exists($conn, $table, 'date_jalali') ? ', date_jalali' : '')
-        . (column_exists($conn, $table, 'time') ? ', time' : '')
-        . (column_exists($conn, $table, 'lan_group_id') ? ', lan_group_id' : '')
-        . (column_exists($conn, $table, 'category') ? ', category' : '')
-        . " FROM `$table` WHERE " . is_registered_sql();
-    $res = $conn->query($sql);
+    $hasCity = column_exists($conn, $table, 'city');
+    $hasDate = column_exists($conn, $table, 'date_jalali');
+    $hasTime = column_exists($conn, $table, 'time');
+    $hasGroup = column_exists($conn, $table, 'lan_group_id');
+    $hasCategory = column_exists($conn, $table, 'category');
+    $select = 'SELECT serial, phone, km'
+        . ($hasCity ? ', city' : '')
+        . ($hasDate ? ', date_jalali' : '')
+        . ($hasTime ? ', time' : '')
+        . ($hasGroup ? ', lan_group_id' : '')
+        . ($hasCategory ? ', category' : '');
+    [$dateWhere, $dateTypes, $dateParams] = serial_date_range_filters($conn, $table, '', $ceiling);
+    $where = [is_registered_sql(), ...$dateWhere];
+    $groupWhere = crm_ann_selected_group_filter_sql($conn, $table, $serialGroupIds);
+    if ($groupWhere !== '') {
+        $where[] = $groupWhere;
+    }
+    $sql = $select . " FROM `$table` WHERE " . implode(' AND ', $where);
+    $stmt = $conn->prepare($sql);
+    if (!$stmt) {
+        if ($failOnQueryError) {
+            json_error('Eligibility query prepare failed: ' . $conn->error, 500);
+        }
+        return [];
+    }
+    if ($dateTypes !== '') {
+        $bind = [$dateTypes];
+        foreach ($dateParams as $index => $_value) {
+            $bind[] = &$dateParams[$index];
+        }
+        call_user_func_array([$stmt, 'bind_param'], $bind);
+    }
+    if (!$stmt->execute()) {
+        $queryError = $stmt->error;
+        $stmt->close();
+        if ($failOnQueryError) {
+            json_error('Eligibility query failed: ' . $queryError, 500);
+        }
+        return [];
+    }
+    $res = $stmt->get_result();
     $byPhone = [];
     if (!$res) {
+        $resultError = $stmt->error;
+        $stmt->close();
         if ($failOnQueryError) {
-            json_error('Eligibility query failed: ' . $conn->error, 500);
+            json_error('Eligibility result failed: ' . $resultError, 500);
         }
         return [];
     }
@@ -301,9 +336,6 @@ function crm_ann_latest_by_phone(
         }
         $day = crm_ann_row_day($row);
         if ($day === '' || $day > $ceiling) {
-            continue;
-        }
-        if ($serialGroupIds !== null && !crm_ann_row_in_selected_group($conn, $row, $serialGroupIds)) {
             continue;
         }
         $city = trim((string) ($row['city'] ?? ''));
@@ -322,6 +354,7 @@ function crm_ann_latest_by_phone(
             ];
         }
     }
+    $stmt->close();
     foreach ($byPhone as $phone => $reg) {
         $matchesPrefix = $phonePrefixes === [];
         if ($phonePrefixes !== []) {
@@ -343,6 +376,63 @@ function crm_ann_latest_by_phone(
         }
     }
     return $byPhone;
+}
+
+/** Push selected serial-group filtering into SQL so previews do not scan unrelated stock. */
+function crm_ann_selected_group_filter_sql(mysqli $conn, string $table, ?array $selectedIds): string
+{
+    if ($selectedIds === null) return '';
+    if ($selectedIds === []) return '0=1';
+
+    $allRealIds = [];
+    if (table_exists($conn, 'serial_groups')) {
+        $res = $conn->query('SELECT id FROM serial_groups');
+        if ($res) {
+            while ($row = $res->fetch_assoc()) {
+                $allRealIds[] = (int) $row['id'];
+            }
+        }
+    }
+    $selectedRealIds = array_values(array_intersect($selectedIds, $allRealIds));
+    $clientGroupId = defined('SW_LEGACY_CLIENT_GROUP_ID') ? SW_LEGACY_CLIENT_GROUP_ID : 900001;
+    $sellerGroupId = defined('SW_LEGACY_SELLER_GROUP_ID') ? SW_LEGACY_SELLER_GROUP_ID : 900002;
+    $legacyCategories = [];
+    if (in_array($clientGroupId, $selectedIds, true)) $legacyCategories[] = 'end_user_client';
+    if (in_array($sellerGroupId, $selectedIds, true)) $legacyCategories[] = 'seller_to_end_user';
+
+    $parts = [];
+    if (column_exists($conn, $table, 'lan_group_id')) {
+        if ($selectedRealIds !== []) {
+            $parts[] = 'lan_group_id IN (' . implode(',', array_map('intval', $selectedRealIds)) . ')';
+        }
+        if ($legacyCategories !== []) {
+            $legacyGroupCondition = $allRealIds === []
+                ? '1=1'
+                : '(lan_group_id IS NULL OR lan_group_id = 0 OR lan_group_id NOT IN ('
+                    . implode(',', array_map('intval', $allRealIds)) . '))';
+            if (column_exists($conn, $table, 'category')) {
+                $categories = array_map(
+                    static fn (string $category): string => "'" . $conn->real_escape_string($category) . "'",
+                    $legacyCategories
+                );
+                $parts[] = '(' . $legacyGroupCondition . ' AND COALESCE(NULLIF(category, \'\'), \'end_user_client\') IN ('
+                    . implode(',', $categories) . '))';
+            } elseif (in_array('end_user_client', $legacyCategories, true)) {
+                $parts[] = $legacyGroupCondition;
+            }
+        }
+    } elseif (column_exists($conn, $table, 'category')) {
+        $categories = array_map(
+            static fn (string $category): string => "'" . $conn->real_escape_string($category) . "'",
+            $legacyCategories
+        );
+        if ($categories !== []) {
+            $parts[] = "COALESCE(NULLIF(category, ''), 'end_user_client') IN (" . implode(',', $categories) . ')';
+        }
+    } elseif (in_array('end_user_client', $legacyCategories, true)) {
+        $parts[] = '1=1';
+    }
+    return $parts === [] ? '0=1' : '(' . implode(' OR ', $parts) . ')';
 }
 
 /** Match real serial_groups cards and the two legacy inventory cards exposed by the UI. */
