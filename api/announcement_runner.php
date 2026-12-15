@@ -16,6 +16,7 @@ function crm_ann_ensure_schema(mysqli $conn): void
             city_filter VARCHAR(100) NOT NULL DEFAULT '',
             phone_prefixes TEXT NOT NULL,
             serial_group_ids TEXT DEFAULT NULL,
+            test_numbers VARCHAR(2000) NOT NULL DEFAULT '[]',
             ceiling_date_jalali VARCHAR(16) NOT NULL,
             cursor_date_jalali VARCHAR(16) NOT NULL,
             daily_cap INT NOT NULL DEFAULT 300,
@@ -64,6 +65,9 @@ function crm_ann_ensure_schema(mysqli $conn): void
     }
     if (!column_exists($conn, 'club_announcements', 'last_error')) {
         @$conn->query('ALTER TABLE club_announcements ADD COLUMN last_error VARCHAR(255) DEFAULT NULL AFTER last_fail_count');
+    }
+    if (!column_exists($conn, 'club_announcements', 'test_numbers')) {
+        @$conn->query("ALTER TABLE club_announcements ADD COLUMN test_numbers VARCHAR(2000) NOT NULL DEFAULT '[]' AFTER serial_group_ids");
     }
     $ok2 = $conn->query(
         "CREATE TABLE IF NOT EXISTS club_announcement_sends (
@@ -143,6 +147,7 @@ function crm_ann_prev_jalali(string $date): ?string
 
 function crm_ann_norm_phone(string $phone): string
 {
+    $phone = strtr($phone, ['۰'=>'0','۱'=>'1','۲'=>'2','۳'=>'3','۴'=>'4','۵'=>'5','۶'=>'6','۷'=>'7','۸'=>'8','۹'=>'9','٠'=>'0','١'=>'1','٢'=>'2','٣'=>'3','٤'=>'4','٥'=>'5','٦'=>'6','٧'=>'7','٨'=>'8','٩'=>'9']);
     if (function_exists('comms_normalize_phone')) {
         return comms_normalize_phone($phone);
     }
@@ -662,6 +667,7 @@ function crm_ann_to_api(array $row): array
         'cityFilter' => trim((string) ($row['city_filter'] ?? '')),
         'phonePrefixes' => crm_ann_phone_prefixes($row),
         'serialGroupIds' => crm_ann_serial_group_ids($row),
+        'testNumbers' => crm_ann_test_numbers($row),
         'ceilingDateJalali' => (string) ($row['ceiling_date_jalali'] ?? ''),
         'cursorDateJalali' => (string) ($row['cursor_date_jalali'] ?? ''),
         'dailyCap' => $dailyCap,
@@ -681,6 +687,20 @@ function crm_ann_to_api(array $row): array
         'createdAt' => (int) ($row['created_at'] ?? 0),
         'updatedAt' => (int) ($row['updated_at'] ?? 0),
     ];
+}
+
+/** @return list<string> */
+function crm_ann_test_numbers(array $row): array
+{
+    $raw = $row['test_numbers'] ?? '[]';
+    $decoded = is_string($raw) ? json_decode($raw, true) : $raw;
+    if (!is_array($decoded)) return [];
+    $numbers = [];
+    foreach ($decoded as $value) {
+        $phone = crm_ann_norm_phone((string) $value);
+        if (preg_match('/^09\d{9}$/', $phone)) $numbers[$phone] = true;
+    }
+    return array_keys($numbers);
 }
 
 /** Return true when a live runner should stop before sending the next SMS. */

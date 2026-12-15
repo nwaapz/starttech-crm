@@ -58,6 +58,19 @@ function crm_ann_parse_body(array $body): array
             $serialGroupIds = array_keys($serialGroupIds);
         }
     }
+    $testNumbers = [];
+    $rawTestNumbers = $body['testNumbers'] ?? $body['test_numbers'] ?? [];
+    if (is_string($rawTestNumbers)) {
+        $decoded = json_decode($rawTestNumbers, true);
+        $rawTestNumbers = is_array($decoded) ? $decoded : preg_split('/[,\s]+/', $rawTestNumbers, -1, PREG_SPLIT_NO_EMPTY);
+    }
+    if (is_array($rawTestNumbers)) {
+        foreach ($rawTestNumbers as $value) {
+            $phone = crm_ann_norm_phone((string) $value);
+            if ($phone !== '' && !preg_match('/^09\d{9}$/', $phone)) json_error('شماره تست معتبر نیست: ' . (string) $value, 400);
+            if ($phone !== '') $testNumbers[$phone] = true;
+        }
+    }
     return [
         'title' => trim((string) ($body['title'] ?? '')),
         'message' => $message,
@@ -67,6 +80,7 @@ function crm_ann_parse_body(array $body): array
         'serialGroupIdsJson' => $serialGroupIds === null
             ? null
             : json_encode(array_values($serialGroupIds), JSON_UNESCAPED_UNICODE),
+        'testNumbersJson' => json_encode(array_keys($testNumbers), JSON_UNESCAPED_UNICODE),
         'ceiling' => $ceiling,
         'dailyCap' => max(1, min(10000, (int) ($body['dailyCap'] ?? $body['daily_cap'] ?? 300))),
         'delaySeconds' => max(0, min(120, (int) ($body['delaySeconds'] ?? $body['delay_seconds'] ?? 2))),
@@ -98,21 +112,22 @@ function crm_handle_announcement_routes(mysqli $conn, string $method, string $pa
         $now = (int) round(microtime(true) * 1000);
         $stmt = $conn->prepare(
             'INSERT INTO club_announcements
-                (title, message, province_filter, city_filter, phone_prefixes, serial_group_ids, ceiling_date_jalali, cursor_date_jalali, daily_cap, delay_seconds,
+                (title, message, province_filter, city_filter, phone_prefixes, serial_group_ids, test_numbers, ceiling_date_jalali, cursor_date_jalali, daily_cap, delay_seconds,
                  enabled, status, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
         );
         if (!$stmt) {
             json_error('DB prepare failed: ' . $conn->error, 500);
         }
         $stmt->bind_param(
-            'ssssssssiiisii',
+            'sssssssssiiisii',
             $parsed['title'],
             $parsed['message'],
             $parsed['provinceId'],
             $parsed['cityFilter'],
             $parsed['phonePrefixesJson'],
             $parsed['serialGroupIdsJson'],
+            $parsed['testNumbersJson'],
             $parsed['ceiling'],
             $parsed['ceiling'],
             $parsed['dailyCap'],
@@ -163,7 +178,7 @@ function crm_handle_announcement_routes(mysqli $conn, string $method, string $pa
             }
             $stmt = $conn->prepare(
                 'UPDATE club_announcements SET
-                    title=?, message=?, province_filter=?, city_filter=?, phone_prefixes=?, serial_group_ids=?, ceiling_date_jalali=?, cursor_date_jalali=?,
+                    title=?, message=?, province_filter=?, city_filter=?, phone_prefixes=?, serial_group_ids=?, test_numbers=?, ceiling_date_jalali=?, cursor_date_jalali=?,
                     daily_cap=?, delay_seconds=?, enabled=?, status=?, updated_at=?
                  WHERE id=?'
             );
@@ -171,13 +186,14 @@ function crm_handle_announcement_routes(mysqli $conn, string $method, string $pa
                 json_error('DB prepare failed: ' . $conn->error, 500);
             }
             $stmt->bind_param(
-                'ssssssssiiisii',
+                'sssssssssiiisii',
                 $parsed['title'],
                 $parsed['message'],
                 $parsed['provinceId'],
                 $parsed['cityFilter'],
                 $parsed['phonePrefixesJson'],
                 $parsed['serialGroupIdsJson'],
+                $parsed['testNumbersJson'],
                 $parsed['ceiling'],
                 $cursor,
                 $parsed['dailyCap'],
@@ -214,6 +230,29 @@ function crm_handle_announcement_routes(mysqli $conn, string $method, string $pa
             http_response_code(204);
             exit;
         }
+    }
+
+    if (preg_match('#^/announcements/(\d+)/test-send$#', $path, $m) && $method === 'POST') {
+        $id = (int) $m[1];
+        $got = $conn->query('SELECT * FROM club_announcements WHERE id = ' . $id)->fetch_assoc();
+        if (!$got) json_error('Not found', 404);
+        $numbers = crm_ann_test_numbers($got);
+        if (!$numbers) json_error('برای این اطلاعیه شماره تست تعریف نشده است', 400);
+        require_once __DIR__ . '/comms_store.php';
+        require_once __DIR__ . '/club_auto_runner.php';
+        $today = function_exists('today_jalali_date') ? today_jalali_date() : '';
+        $body = crm_club_apply_placeholders((string) $got['message'], [
+            'serial' => 'TEST-SERIAL', 'km' => '0', 'date' => $today,
+        ]);
+        $items = [];
+        foreach ($numbers as $phone) {
+            $result = crm_send_panel_sms($phone, $body);
+            $ok = $result === true;
+            comms_insert($conn, $phone, 'outgoing', $body, 'sms', $ok ? 'sent' : 'failed');
+            $items[] = ['phone' => $phone, 'status' => $ok ? 'sent' : 'failed'];
+            crm_ann_log($conn, $id, $ok ? 'test_sent' : 'test_failed', ($ok ? 'Test SMS sent to ***' : 'Test SMS failed for ***') . substr($phone, -4));
+        }
+        json_out(['items' => $items]);
     }
 
     if (preg_match('#^/announcements/(\d+)/run-now$#', $path, $m) && $method === 'POST') {
