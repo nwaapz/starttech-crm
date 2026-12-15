@@ -354,12 +354,14 @@ function crm_handle_announcement_routes(mysqli $conn, string $method, string $pa
 
     if (preg_match('#^/announcements/(\d+)/sends$#', $path, $m) && $method === 'GET') {
         $id = (int) $m[1];
+        $successfulOnly = (($_GET['status'] ?? '') === 'sent');
         $page = max(1, (int) ($_GET['page'] ?? 1));
         $limit = max(1, min(100, (int) ($_GET['limit'] ?? 50)));
         $offset = ($page - 1) * $limit;
         $total = 0;
         $tr = $conn->query(
             'SELECT COUNT(*) AS c FROM club_announcement_sends WHERE announcement_id = ' . $id
+            . ($successfulOnly ? " AND status = 'sent'" : '')
         );
         if ($tr && ($tc = $tr->fetch_assoc())) {
             $total = (int) ($tc['c'] ?? 0);
@@ -369,6 +371,7 @@ function crm_handle_announcement_routes(mysqli $conn, string $method, string $pa
             'SELECT id, phone, serial, sent_at, sent_date_jalali, status
              FROM club_announcement_sends
              WHERE announcement_id = ?
+             ' . ($successfulOnly ? "AND status = 'sent' " : '') . '
              ORDER BY id DESC
              LIMIT ? OFFSET ?'
         );
