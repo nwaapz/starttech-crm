@@ -50,6 +50,8 @@ try { outbox = JSON.parse(localStorage.getItem(outboxKey) || '[]'); }
 catch { outbox = []; }
 let view = 'survey';
 const app = document.querySelector('#app');
+const settingsButton = document.querySelector('#settings-button');
+settingsButton.addEventListener('click', () => { view = 'settings'; render(); });
 const save = () => localStorage.setItem(storageKey, JSON.stringify(state));
 const saveOutbox = () => localStorage.setItem(outboxKey, JSON.stringify(outbox));
 const digits = value => String(value).replace(/[۰-۹٠-٩]/g, c => String('۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩'.indexOf(c) % 10)).replace(/\D/g, '');
@@ -238,9 +240,7 @@ async function uploadCard(file) {
 function render() {
   app.replaceChildren();
   updateHeader();
-  const topActions = node('div', 'top-actions');
-  topActions.append(button(`تنظیمات${outbox.length ? ` (${outbox.length})` : ''}`, () => { view = 'settings'; render(); }, true));
-  app.append(topActions);
+  settingsButton.textContent = `تنظیمات${outbox.length ? ` (${outbox.length})` : ''}`;
   if (view === 'settings') return renderSettings();
   if (!navigator.onLine) app.append(node('p', 'offline', 'اتصال اینترنت قطع است. پاسخ‌ها روی این دستگاه ذخیره می‌شوند.'));
   const card = node('section', 'card');
