@@ -24,7 +24,7 @@ const questions = [
   ],
   [
     { key: 'پیشنهادات و انتقادات', type: 'textarea' },
-    { key: 'کارشناس مصاحبه', type: 'text' },
+    { key: 'نام کارشناس', choices: ['فروشنده ۱', 'فروشنده ۲', 'فروشنده ۳', 'فروشنده ۴', 'فروشنده ۵'], single: true },
     { key: 'نتیجه نهایی', type: 'textarea' },
   ],
 ];
