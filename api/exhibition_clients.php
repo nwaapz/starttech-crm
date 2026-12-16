@@ -136,10 +136,11 @@ function crm_handle_exhibition_clients_admin(mysqli $conn, string $method, strin
     if ($path === '/exhibition-clients' && $method === 'GET') {
         $page = max(1, (int) ($_GET['page'] ?? 1));
         $limit = max(1, min(100, (int) ($_GET['limit'] ?? 30)));
+        $eventId = max(0, (int) ($_GET['eventId'] ?? 0));
         $search = '%' . trim((string) ($_GET['search'] ?? '')) . '%';
-        $stmt = $conn->prepare('SELECT c.id, c.phone, c.name, c.answers_json, c.card_mime, c.created_at, c.event_id, e.name AS event_name, e.starts_on AS event_starts_on, e.ends_on AS event_ends_on FROM exhibition_clients c LEFT JOIN exhibition_events e ON e.id=c.event_id WHERE (? = "%%" OR CAST(c.id AS CHAR) LIKE ? OR c.phone LIKE ? OR c.name LIKE ? OR c.answers_json LIKE ? OR e.name LIKE ?) ORDER BY c.id DESC LIMIT ? OFFSET ?');
+        $stmt = $conn->prepare('SELECT c.id, c.phone, c.name, c.answers_json, c.card_mime, c.created_at, c.event_id, e.name AS event_name, e.starts_on AS event_starts_on, e.ends_on AS event_ends_on FROM exhibition_clients c LEFT JOIN exhibition_events e ON e.id=c.event_id WHERE (? = 0 OR c.event_id = ?) AND (? = "%%" OR CAST(c.id AS CHAR) LIKE ? OR c.phone LIKE ? OR c.name LIKE ? OR c.answers_json LIKE ? OR e.name LIKE ?) ORDER BY c.id DESC LIMIT ? OFFSET ?');
         $offset = ($page - 1) * $limit;
-        $stmt->bind_param('ssssssii', $search, $search, $search, $search, $search, $search, $limit, $offset);
+        $stmt->bind_param('iissssssii', $eventId, $eventId, $search, $search, $search, $search, $search, $search, $limit, $offset);
         $stmt->execute();
         $result = $stmt->get_result();
         $items = [];
