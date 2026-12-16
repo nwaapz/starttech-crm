@@ -1,4 +1,4 @@
-const CACHE = 'exhibition-survey-v3';
+const CACHE = 'exhibition-survey-v4';
 const SHELL = ['./', './index.html', './app.css', './app.js', './manifest.webmanifest', './icon.svg', './icon-192.png', './icon-512.png'];
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(SHELL)));
