@@ -1,6 +1,8 @@
 const api = new URL('../api/exhibition-clients', location.href);
 const storageKey = 'startech-exhibition-draft-v1';
 const outboxKey = 'startech-exhibition-outbox-v1';
+const eventKey = 'startech-exhibition-event-v1';
+const eventsApi = new URL('../api/exhibition-events', location.href);
 const questions = [
   [
     { key: 'نام و نام خانوادگی', type: 'text' },
@@ -36,6 +38,8 @@ const newId = () => {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 };
 const fresh = () => ({ page: 0, answers: {}, requestId: newId(), clientId: null, complete: false });
+let events = [];
+let selectedEventId = localStorage.getItem(eventKey) || '';
 let state;
 try { state = { ...fresh(), ...JSON.parse(localStorage.getItem(storageKey) || '{}') }; }
 catch { state = fresh(); }
@@ -71,7 +75,7 @@ function message(text, kind = 'error') {
 function queueCurrentSubmission() {
   const answers = { ...state.answers, 'شماره تلفن': digits(state.answers['شماره تلفن']) };
   if (!outbox.some(item => item.requestId === state.requestId)) {
-    outbox.push({ requestId: state.requestId, answers, queuedAt: Date.now() });
+    outbox.push({ requestId: state.requestId, answers, eventId: selectedEventId || null, queuedAt: Date.now() });
     saveOutbox();
   }
   state.queued = true;
@@ -85,7 +89,7 @@ async function syncOutbox() {
     try {
       const response = await fetch(api, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ requestId: item.requestId, answers: item.answers }),
+        body: JSON.stringify({ requestId: item.requestId, answers: item.answers, eventId: item.eventId || null }),
       });
       const body = await response.json();
       if (!response.ok || !/^\d+$/.test(String(body.clientId))) throw new Error(body.error || 'همگام‌سازی ناموفق بود');
@@ -101,12 +105,29 @@ async function syncOutbox() {
   }
   render();
 }
+async function loadEvents() {
+  try {
+    const response = await fetch(eventsApi);
+    const body = await response.json();
+    if (response.ok && Array.isArray(body.items)) {
+      events = body.items;
+      if (selectedEventId && !events.some(event => String(event.id) === String(selectedEventId))) selectedEventId = '';
+    }
+  } catch { /* offline: keep the previously selected event */ }
+}
 function renderSettings() {
   app.replaceChildren();
   const card = node('section', 'card');
   card.append(node('h2', '', 'تنظیمات همگام‌سازی'));
   card.append(node('p', 'hint', navigator.onLine ? 'اتصال اینترنت برقرار است.' : 'اتصال اینترنت قطع است. اطلاعات در دستگاه ذخیره می‌شود.'));
   card.append(node('p', outbox.length ? 'offline' : 'success', outbox.length ? `${outbox.length} ثبت در صف همگام‌سازی است.` : 'صف همگام‌سازی خالی است.'));
+  card.append(node('h3', '', 'رویداد فعال برای ثبت‌های جدید'));
+  const eventSelect = document.createElement('select'); eventSelect.className = 'field';
+  eventSelect.append(new Option(events.length ? 'انتخاب رویداد' : 'رویدادی تنظیم نشده', ''));
+  events.forEach(event => eventSelect.append(new Option(`${event.name}${event.location ? ` — ${event.location}` : ''}`, String(event.id))));
+  eventSelect.value = selectedEventId;
+  eventSelect.addEventListener('change', () => { selectedEventId = eventSelect.value; if (selectedEventId) localStorage.setItem(eventKey, selectedEventId); else localStorage.removeItem(eventKey); message('رویداد فعال ذخیره شد.', 'success'); });
+  card.append(eventSelect, node('p', 'hint', selectedEventId ? 'این رویداد برای مشتری‌های جدید استفاده می‌شود تا زمانی که تغییرش دهید.' : 'برای ثبت‌های جدید هنوز رویدادی انتخاب نشده است.'));
   const actions = node('div', 'actions');
   const sync = button('همگام‌سازی اکنون', async () => { sync.disabled = true; await syncOutbox(); sync.disabled = false; });
   sync.disabled = !navigator.onLine || !outbox.length;
@@ -176,7 +197,7 @@ async function submit() {
     const answers = { ...state.answers, 'شماره تلفن': digits(state.answers['شماره تلفن']) };
     const response = await fetch(api, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ requestId: state.requestId, answers }),
+      body: JSON.stringify({ requestId: state.requestId, answers, eventId: selectedEventId || null }),
     });
     const body = await response.json();
     if (!response.ok || !/^\d+$/.test(String(body.clientId))) throw new Error(body.error || 'شماره مشتری دریافت نشد');
@@ -266,5 +287,6 @@ window.addEventListener('online', render);
 window.addEventListener('online', syncOutbox);
 window.addEventListener('offline', render);
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js');
+loadEvents().then(() => { if (view === 'settings') render(); });
 save(); render();
 syncOutbox();

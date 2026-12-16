@@ -14,16 +14,45 @@ function exhibition_clients_ensure_table(mysqli $conn): void
         created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
         INDEX idx_exhibition_clients_phone (phone),
         INDEX idx_exhibition_clients_created (created_at),
-        UNIQUE KEY uq_exhibition_request (request_id)
+        event_id BIGINT UNSIGNED NULL,
+        UNIQUE KEY uq_exhibition_request (request_id),
+        INDEX idx_exhibition_clients_event (event_id)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
     if ($conn->error !== '') json_error('Unable to prepare exhibition client storage', 500);
     if (!column_exists($conn, 'exhibition_clients', 'request_id')) {
         $conn->query('ALTER TABLE exhibition_clients ADD COLUMN request_id VARCHAR(36) NULL, ADD UNIQUE KEY uq_exhibition_request (request_id)');
     }
+    if (!column_exists($conn, 'exhibition_clients', 'event_id')) {
+        $conn->query('ALTER TABLE exhibition_clients ADD COLUMN event_id BIGINT UNSIGNED NULL, ADD INDEX idx_exhibition_clients_event (event_id)');
+    }
+    $conn->query("CREATE TABLE IF NOT EXISTS exhibition_events (
+        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        name VARCHAR(180) NOT NULL,
+        location VARCHAR(180) NOT NULL DEFAULT '',
+        starts_on DATE NULL,
+        ends_on DATE NULL,
+        enabled TINYINT(1) NOT NULL DEFAULT 1,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        INDEX idx_exhibition_events_enabled (enabled),
+        INDEX idx_exhibition_events_dates (starts_on, ends_on)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
+    if ($conn->error !== '') json_error('Unable to prepare exhibition event storage', 500);
+}
+
+function exhibition_event_row(array $row): array {
+    return ['id' => (int)$row['id'], 'name' => (string)$row['name'], 'location' => (string)($row['location'] ?? ''), 'startsOn' => $row['starts_on'] ?? null, 'endsOn' => $row['ends_on'] ?? null, 'enabled' => (bool)$row['enabled']];
 }
 
 function crm_handle_exhibition_client_public(mysqli $conn, string $method, string $path): bool
 {
+    if ($path === '/exhibition-events' && $method === 'GET') {
+        exhibition_clients_ensure_table($conn);
+        $result = $conn->query('SELECT id,name,location,starts_on,ends_on,enabled FROM exhibition_events WHERE enabled=1 ORDER BY starts_on IS NULL, starts_on DESC, id DESC');
+        $items = [];
+        while ($row = $result->fetch_assoc()) $items[] = exhibition_event_row($row);
+        json_out(['items' => $items]);
+    }
     if ($path === '/exhibition-clients' && $method === 'POST') {
         exhibition_clients_ensure_table($conn);
         $body = body_json();
@@ -36,9 +65,16 @@ function crm_handle_exhibition_client_public(mysqli $conn, string $method, strin
         if ($json === false) json_error('Invalid survey data', 400);
         $requestId = isset($body['requestId']) ? (string) $body['requestId'] : null;
         if ($requestId !== null && !preg_match('/^[a-f0-9-]{36}$/i', $requestId)) json_error('Invalid request ID', 400);
-        $stmt = $conn->prepare('INSERT INTO exhibition_clients (phone, name, answers_json, request_id) VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE id=LAST_INSERT_ID(id)');
+        $eventId = isset($body['eventId']) && $body['eventId'] !== '' ? (int)$body['eventId'] : null;
+        if ($eventId !== null) {
+            $eventCheck = $conn->prepare('SELECT id FROM exhibition_events WHERE id=? AND enabled=1');
+            $eventCheck->bind_param('i', $eventId); $eventCheck->execute();
+            if (!stmt_fetch_assoc($eventCheck)) json_error('Selected event is not available', 400);
+            $eventCheck->close();
+        }
+        $stmt = $conn->prepare('INSERT INTO exhibition_clients (phone, name, answers_json, request_id, event_id) VALUES (?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE id=LAST_INSERT_ID(id)');
         if (!$stmt) json_error('Could not save survey', 500);
-        $stmt->bind_param('ssss', $phone, $name, $json, $requestId);
+        $stmt->bind_param('ssssi', $phone, $name, $json, $requestId, $eventId);
         if (!$stmt->execute()) json_error('Could not save survey', 500);
         json_out(['clientId' => (string) $stmt->insert_id]);
     }
@@ -70,15 +106,31 @@ function crm_handle_exhibition_client_public(mysqli $conn, string $method, strin
 
 function crm_handle_exhibition_clients_admin(mysqli $conn, string $method, string $path): bool
 {
+    if ($path === '/exhibition-events' && $method === 'GET') {
+        exhibition_clients_ensure_table($conn);
+        $result = $conn->query('SELECT id,name,location,starts_on,ends_on,enabled FROM exhibition_events ORDER BY id DESC');
+        $items=[]; while ($row=$result->fetch_assoc()) $items[]=exhibition_event_row($row); json_out(['items'=>$items]);
+    }
+    if ($path === '/exhibition-events' && $method === 'POST') {
+        exhibition_clients_ensure_table($conn); $body=body_json(); $name=trim((string)($body['name']??'')); if ($name==='') json_error('Event name is required',400);
+        $location=trim((string)($body['location']??'')); $starts=($body['startsOn']??null) ?: null; $ends=($body['endsOn']??null) ?: null; $enabled=!empty($body['enabled'])?1:0;
+        $stmt=$conn->prepare('INSERT INTO exhibition_events (name,location,starts_on,ends_on,enabled) VALUES (?,?,?,?,?)'); $stmt->bind_param('ssssi',$name,$location,$starts,$ends,$enabled); if(!$stmt->execute()) json_error('Could not save event',500); json_out(['event'=>['id'=>(int)$stmt->insert_id,'name'=>$name,'location'=>$location,'startsOn'=>$starts,'endsOn'=>$ends,'enabled'=>(bool)$enabled]],201);
+    }
+    if (preg_match('#^/exhibition-events/(\d+)$#', $path, $match) && in_array($method,['PUT','DELETE'],true)) {
+        exhibition_clients_ensure_table($conn); $id=(int)$match[1];
+        if ($method==='DELETE') { $stmt=$conn->prepare('UPDATE exhibition_events SET enabled=0 WHERE id=?'); $stmt->bind_param('i',$id); $stmt->execute(); json_out(['ok'=>true]); }
+        $body=body_json(); $name=trim((string)($body['name']??'')); if($name==='') json_error('Event name is required',400); $location=trim((string)($body['location']??'')); $starts=($body['startsOn']??null)?:null; $ends=($body['endsOn']??null)?:null; $enabled=!empty($body['enabled'])?1:0;
+        $stmt=$conn->prepare('UPDATE exhibition_events SET name=?,location=?,starts_on=?,ends_on=?,enabled=? WHERE id=?'); $stmt->bind_param('ssssii',$name,$location,$starts,$ends,$enabled,$id); if(!$stmt->execute()) json_error('Could not update event',500); json_out(['ok'=>true]);
+    }
     if (strpos($path, '/exhibition-clients') !== 0) return false;
     exhibition_clients_ensure_table($conn);
     if ($path === '/exhibition-clients' && $method === 'GET') {
         $page = max(1, (int) ($_GET['page'] ?? 1));
         $limit = max(1, min(100, (int) ($_GET['limit'] ?? 30)));
         $search = '%' . trim((string) ($_GET['search'] ?? '')) . '%';
-        $stmt = $conn->prepare('SELECT id, phone, name, answers_json, card_mime, created_at FROM exhibition_clients WHERE (? = "%%" OR CAST(id AS CHAR) LIKE ? OR phone LIKE ? OR name LIKE ? OR answers_json LIKE ?) ORDER BY id DESC LIMIT ? OFFSET ?');
+        $stmt = $conn->prepare('SELECT c.id, c.phone, c.name, c.answers_json, c.card_mime, c.created_at, c.event_id, e.name AS event_name FROM exhibition_clients c LEFT JOIN exhibition_events e ON e.id=c.event_id WHERE (? = "%%" OR CAST(c.id AS CHAR) LIKE ? OR c.phone LIKE ? OR c.name LIKE ? OR c.answers_json LIKE ? OR e.name LIKE ?) ORDER BY c.id DESC LIMIT ? OFFSET ?');
         $offset = ($page - 1) * $limit;
-        $stmt->bind_param('sssssii', $search, $search, $search, $search, $search, $limit, $offset);
+        $stmt->bind_param('ssssssii', $search, $search, $search, $search, $search, $search, $limit, $offset);
         $stmt->execute();
         $result = $stmt->get_result();
         $items = [];
