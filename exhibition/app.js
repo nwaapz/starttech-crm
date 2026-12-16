@@ -240,6 +240,10 @@ function render() {
   topActions.append(button(`تنظیمات${outbox.length ? ` (${outbox.length})` : ''}`, () => { view = 'settings'; render(); }, true));
   app.append(topActions);
   if (view === 'settings') return renderSettings();
+  const activeEvent = selectedEventId && events.find(event => String(event.id) === String(selectedEventId));
+  const eventBanner = node('div', 'event-banner', activeEvent ? `رویداد: ${activeEvent.name}` : 'لطفاً از بخش تنظیمات یک رویداد انتخاب کنید');
+  eventBanner.style.cssText = `border-radius:12px;padding:10px 14px;margin-bottom:14px;font-weight:700;background:${activeEvent ? '#e8f1ff' : '#fff4d8'};color:${activeEvent ? '#123d78' : '#855b07'};border:1px solid ${activeEvent ? '#b9d1f2' : '#f0d48a'}`;
+  app.append(eventBanner);
   if (!navigator.onLine) app.append(node('p', 'offline', 'اتصال اینترنت قطع است. پاسخ‌ها روی این دستگاه ذخیره می‌شوند.'));
   const card = node('section', 'card');
   app.append(card);
