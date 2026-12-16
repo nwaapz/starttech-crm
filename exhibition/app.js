@@ -179,6 +179,7 @@ function renderQuestion(q) {
   return block;
 }
 function validate() {
+  if (!selectedEventId) return 'برای ادامه، ابتدا از بخش تنظیمات یک رویداد انتخاب کنید.';
   for (const q of questions[state.page]) {
     const value = state.answers[q.key];
     if (q.required) {
