@@ -1,0 +1,207 @@
+const api = new URL('../api/exhibition-clients', location.href);
+const storageKey = 'startech-exhibition-draft-v1';
+const questions = [
+  [
+    { key: 'نام و نام خانوادگی', type: 'text' },
+    { key: 'شماره تلفن', type: 'tel', required: true },
+    { key: 'آدرس', type: 'textarea' },
+    { key: 'برندهای مجموعه', type: 'text' },
+    { key: 'پیج اینستاگرام', type: 'text' },
+  ],
+  [
+    { key: 'نوع فعالیت', choices: ['تولید کننده', 'بازرگانی', 'عمده فروش', 'خرده فروش', 'تعمیرکار'] },
+    { key: 'تخصص تعمیرکار', choices: ['موتوری', 'برقی', 'جلوبندی', 'بدنه و متعلقات', 'سایر'] },
+    { key: 'آیا با محصولات ما از قبل آشنایی داشته‌اید؟', choices: ['بله', 'خیر'], single: true },
+  ],
+  [
+    { key: 'خودرو', choices: ['خودرو سواری', 'خودرو سنگین'] },
+    { key: 'محصولات مورد مصرف شما', choices: ['تسمه‌ها', 'واتر پمپ', 'هرزگردها', 'قطعات برقی'] },
+    { key: 'درخواست نمایندگی', choices: ['دارم', 'ندارم'], single: true },
+    { key: 'درخواست خرید', choices: ['دارم', 'ندارم'], single: true },
+  ],
+  [
+    { key: 'پیشنهادات و انتقادات', type: 'textarea' },
+    { key: 'کارشناس مصاحبه', type: 'text' },
+    { key: 'نتیجه نهایی', type: 'textarea' },
+  ],
+];
+
+const newId = () => {
+  if (crypto.randomUUID) return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 15) | 64;
+  bytes[8] = (bytes[8] & 63) | 128;
+  const hex = [...bytes].map(value => value.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+};
+const fresh = () => ({ page: 0, answers: {}, requestId: newId(), clientId: null, complete: false });
+let state;
+try { state = { ...fresh(), ...JSON.parse(localStorage.getItem(storageKey) || '{}') }; }
+catch { state = fresh(); }
+state.page = Math.max(0, Math.min(questions.length - 1, Number(state.page) || 0));
+const app = document.querySelector('#app');
+const save = () => localStorage.setItem(storageKey, JSON.stringify(state));
+const digits = value => String(value).replace(/[۰-۹٠-٩]/g, c => String('۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩'.indexOf(c) % 10)).replace(/\D/g, '');
+
+function node(tag, className, value) {
+  const el = document.createElement(tag);
+  if (className) el.className = className;
+  if (value !== undefined) el.textContent = value;
+  return el;
+}
+function button(label, action, secondary = false) {
+  const el = node('button', secondary ? 'secondary' : '', label);
+  el.type = 'button';
+  el.addEventListener('click', action);
+  return el;
+}
+function message(text, kind = 'error') {
+  document.querySelector('#message')?.remove();
+  if (!text) return;
+  const el = node('p', kind, text);
+  el.id = 'message';
+  document.querySelector('.card')?.append(el);
+}
+function answer(key, value) { state.answers[key] = value; save(); }
+function renderQuestion(q) {
+  const block = node('section', 'question');
+  block.append(node('label', 'title', q.key));
+  if (q.choices) {
+    const choices = node('div', 'choices');
+    const selected = Array.isArray(state.answers[q.key]) ? state.answers[q.key] : [];
+    [...q.choices, ...(q.choices.includes('خیر') ? [] : ['خیر'])].forEach(value => {
+      const label = node('label', 'choice');
+      const input = document.createElement('input');
+      input.type = q.single ? 'radio' : 'checkbox';
+      input.name = q.key;
+      input.checked = selected.includes(value);
+      input.addEventListener('change', () => {
+        const next = q.single || value === 'خیر' ? [value] :
+          input.checked ? [...selected.filter(v => v !== 'خیر'), value] : selected.filter(v => v !== value);
+        answer(q.key, [...new Set(next)]);
+        if (!q.single) render();
+      });
+      label.append(input, node('span', '', value));
+      choices.append(label);
+    });
+    block.append(choices);
+  } else {
+    const field = document.createElement(q.type === 'textarea' ? 'textarea' : 'input');
+    field.className = 'field';
+    if (q.type !== 'textarea') field.type = q.type;
+    field.value = state.answers[q.key] === 'خیر' ? '' : state.answers[q.key] || '';
+    field.disabled = state.answers[q.key] === 'خیر';
+    field.addEventListener('input', () => answer(q.key, field.value));
+    block.append(field);
+    if (!q.required) {
+      const label = node('label', 'choice');
+      const checkbox = document.createElement('input');
+      checkbox.type = 'checkbox'; checkbox.checked = state.answers[q.key] === 'خیر';
+      checkbox.addEventListener('change', () => { answer(q.key, checkbox.checked ? 'خیر' : ''); render(); });
+      label.append(checkbox, node('span', '', 'خیر'));
+      block.append(label);
+    }
+  }
+  return block;
+}
+function validate() {
+  for (const q of questions[state.page]) {
+    const value = state.answers[q.key];
+    if (q.required) {
+      if (!/^0?9\d{9}$/.test(digits(value))) return `شماره تلفن همراه را به‌درستی وارد کنید.`;
+    } else if (value == null || value === '' || Array.isArray(value) && value.length === 0) {
+      return `برای «${q.key}» پاسخ دهید یا «خیر» را انتخاب کنید.`;
+    }
+  }
+  return '';
+}
+async function submit() {
+  const problem = validate();
+  if (problem) return message(problem);
+  const submitButton = document.querySelector('#submit');
+  submitButton.disabled = true;
+  message('در حال ارسال اطلاعات…', 'hint');
+  try {
+    const answers = { ...state.answers, 'شماره تلفن': digits(state.answers['شماره تلفن']) };
+    const response = await fetch(api, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ requestId: state.requestId, answers }),
+    });
+    const body = await response.json();
+    if (!response.ok || !/^\d+$/.test(String(body.clientId))) throw new Error(body.error || 'شماره مشتری دریافت نشد');
+    state.clientId = String(body.clientId);
+    save(); render();
+  } catch (error) {
+    message(`ارسال انجام نشد. اطلاعات روی این دستگاه محفوظ است. ${error.message}`);
+    submitButton.disabled = false;
+  }
+}
+async function uploadCard(file) {
+  if (!file || !file.type.startsWith('image/')) return message('تصویر معتبر انتخاب کنید.');
+  const send = document.querySelector('#send-photo');
+  send.disabled = true;
+  message('در حال ارسال عکس…', 'hint');
+  try {
+    const image = await createImageBitmap(file);
+    const scale = Math.min(1, 2000 / Math.max(image.width, image.height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(image.width * scale);
+    canvas.height = Math.round(image.height * scale);
+    canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
+    image.close();
+    const jpeg = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.85));
+    if (!jpeg) throw new Error('عکس قابل پردازش نیست');
+    const data = new FormData();
+    data.append('photo', jpeg, 'card.jpg');
+    const response = await fetch(new URL(`../api/exhibition-clients/${state.clientId}/card`, location.href), { method: 'POST', body: data });
+    const body = await response.json();
+    if (!response.ok) throw new Error(body.error || 'ارسال عکس ناموفق بود');
+    state.complete = true; save(); render();
+  } catch (error) {
+    message(`عکس ارسال نشد. دوباره تلاش کنید. ${error.message}`);
+    send.disabled = false;
+  }
+}
+function render() {
+  app.replaceChildren();
+  if (!navigator.onLine) app.append(node('p', 'offline', 'اتصال اینترنت قطع است. پاسخ‌ها روی این دستگاه ذخیره می‌شوند.'));
+  const card = node('section', 'card');
+  app.append(card);
+  if (state.clientId) {
+    card.append(node('p', 'step', 'ثبت مراجعه‌کننده'), node('div', 'number', state.clientId));
+    if (state.complete) {
+      card.append(node('p', 'success', 'ثبت تکمیل شد. شماره مشتری را به مسئول نمایشگاه اعلام کنید.'));
+      card.append(button('مشتری جدید', () => { state = fresh(); save(); render(); }));
+    } else {
+      card.append(node('p', 'hint', 'از کارت ویزیت عکس بگیرید یا این مرحله را رد کنید.'));
+      const label = node('label', 'camera', 'گرفتن عکس کارت ویزیت');
+      const input = document.createElement('input');
+      input.type = 'file'; input.accept = 'image/*'; input.setAttribute('capture', 'environment');
+      input.addEventListener('change', () => { document.querySelector('#send-photo').disabled = !input.files?.length; });
+      label.append(input); card.append(label);
+      const actions = node('div', 'actions');
+      const send = button('ارسال عکس و پایان', () => uploadCard(input.files[0]));
+      send.id = 'send-photo'; send.disabled = true;
+      actions.append(send, button('عبور از عکس', () => { state.complete = true; save(); render(); }, true));
+      card.append(actions);
+    }
+    return;
+  }
+  card.append(node('div', 'step', `صفحه ${state.page + 1} از ${questions.length}`));
+  const progress = node('div', 'progress'); const fill = node('span');
+  fill.style.width = `${(state.page + 1) / questions.length * 100}%`;
+  progress.append(fill); card.append(progress);
+  questions[state.page].forEach(q => card.append(renderQuestion(q)));
+  const actions = node('div', 'actions');
+  if (state.page) actions.append(button('قبلی', () => { state.page--; save(); render(); }, true));
+  if (state.page < questions.length - 1) actions.append(button('بعدی', () => {
+    const problem = validate(); if (problem) return message(problem);
+    state.page++; save(); render(); window.scrollTo(0, 0);
+  }));
+  else { const send = button('ثبت اطلاعات', submit); send.id = 'submit'; actions.append(send); }
+  card.append(actions);
+}
+window.addEventListener('online', render);
+window.addEventListener('offline', render);
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js');
+save(); render();
