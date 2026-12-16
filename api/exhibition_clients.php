@@ -124,6 +124,15 @@ function crm_handle_exhibition_clients_admin(mysqli $conn, string $method, strin
     }
     if (strpos($path, '/exhibition-clients') !== 0) return false;
     exhibition_clients_ensure_table($conn);
+    if (preg_match('#^/exhibition-clients/(\d+)$#', $path, $match) && $method === 'DELETE') {
+        $id = (int) $match[1];
+        if ($id < 1) json_error('Invalid client record', 400);
+        $stmt = $conn->prepare('DELETE FROM exhibition_clients WHERE id=?');
+        $stmt->bind_param('i', $id);
+        if (!$stmt->execute()) json_error('Could not delete client record', 500);
+        if ($stmt->affected_rows < 1) json_error('Client record not found', 404);
+        json_out(['deleted' => true]);
+    }
     if ($path === '/exhibition-clients' && $method === 'GET') {
         $page = max(1, (int) ($_GET['page'] ?? 1));
         $limit = max(1, min(100, (int) ($_GET['limit'] ?? 30)));
