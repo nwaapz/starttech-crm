@@ -5,6 +5,7 @@ function exhibition_clients_ensure_table(mysqli $conn): void
 {
     $conn->query("CREATE TABLE IF NOT EXISTS exhibition_clients (
         id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        request_id VARCHAR(36) NULL,
         phone VARCHAR(32) NOT NULL,
         name VARCHAR(180) NOT NULL DEFAULT '',
         answers_json MEDIUMTEXT NOT NULL,
@@ -12,9 +13,13 @@ function exhibition_clients_ensure_table(mysqli $conn): void
         card_mime VARCHAR(40) DEFAULT NULL,
         created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
         INDEX idx_exhibition_clients_phone (phone),
-        INDEX idx_exhibition_clients_created (created_at)
+        INDEX idx_exhibition_clients_created (created_at),
+        UNIQUE KEY uq_exhibition_request (request_id)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
     if ($conn->error !== '') json_error('Unable to prepare exhibition client storage', 500);
+    if (!column_exists($conn, 'exhibition_clients', 'request_id')) {
+        $conn->query('ALTER TABLE exhibition_clients ADD COLUMN request_id VARCHAR(36) NULL, ADD UNIQUE KEY uq_exhibition_request (request_id)');
+    }
 }
 
 function crm_handle_exhibition_client_public(mysqli $conn, string $method, string $path): bool
@@ -29,9 +34,11 @@ function crm_handle_exhibition_client_public(mysqli $conn, string $method, strin
         $name = trim((string) ($answers['نام و نام خانوادگی'] ?? ''));
         $json = json_encode($answers, JSON_UNESCAPED_UNICODE);
         if ($json === false) json_error('Invalid survey data', 400);
-        $stmt = $conn->prepare('INSERT INTO exhibition_clients (phone, name, answers_json) VALUES (?, ?, ?)');
+        $requestId = isset($body['requestId']) ? (string) $body['requestId'] : null;
+        if ($requestId !== null && !preg_match('/^[a-f0-9-]{36}$/i', $requestId)) json_error('Invalid request ID', 400);
+        $stmt = $conn->prepare('INSERT INTO exhibition_clients (phone, name, answers_json, request_id) VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE id=LAST_INSERT_ID(id)');
         if (!$stmt) json_error('Could not save survey', 500);
-        $stmt->bind_param('sss', $phone, $name, $json);
+        $stmt->bind_param('ssss', $phone, $name, $json, $requestId);
         if (!$stmt->execute()) json_error('Could not save survey', 500);
         json_out(['clientId' => (string) $stmt->insert_id]);
     }
@@ -45,12 +52,17 @@ function crm_handle_exhibition_client_public(mysqli $conn, string $method, strin
         $mime = (new finfo(FILEINFO_MIME_TYPE))->file($file['tmp_name']);
         if (!in_array($mime, ['image/jpeg', 'image/png', 'image/webp'], true)) json_error('Use a JPG, PNG, or WebP image', 400);
         $bytes = file_get_contents($file['tmp_name']);
+        $check = $conn->prepare('SELECT id FROM exhibition_clients WHERE id=?');
+        $check->bind_param('i', $id);
+        $check->execute();
+        if (!stmt_fetch_assoc($check)) json_error('Client record not found', 404);
+        $check->close();
         $stmt = $conn->prepare('UPDATE exhibition_clients SET card_image=?, card_mime=? WHERE id=?');
         if (!$stmt) json_error('Could not save card image', 500);
         $stmt->bind_param('bsi', $unused, $mime, $id);
         $unused = null;
         $stmt->send_long_data(0, $bytes);
-        if (!$stmt->execute() || $stmt->affected_rows < 1) json_error('Client record not found', 404);
+        if (!$stmt->execute()) json_error('Could not save card image', 500);
         json_out(['saved' => true]);
     }
     return false;
@@ -58,6 +70,7 @@ function crm_handle_exhibition_client_public(mysqli $conn, string $method, strin
 
 function crm_handle_exhibition_clients_admin(mysqli $conn, string $method, string $path): bool
 {
+    if (strpos($path, '/exhibition-clients') !== 0) return false;
     exhibition_clients_ensure_table($conn);
     if ($path === '/exhibition-clients' && $method === 'GET') {
         $page = max(1, (int) ($_GET['page'] ?? 1));
