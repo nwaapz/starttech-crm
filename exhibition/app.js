@@ -37,12 +37,13 @@ const newId = () => {
   const hex = [...bytes].map(value => value.toString(16).padStart(2, '0')).join('');
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 };
-const fresh = () => ({ page: 0, answers: {}, requestId: newId(), clientId: null, complete: false });
+const fresh = () => ({ page: 0, answers: {}, requestId: newId(), clientId: null, complete: false, eventId: selectedEventId || '' });
 let events = [];
 let selectedEventId = localStorage.getItem(eventKey) || '';
 let state;
 try { state = { ...fresh(), ...JSON.parse(localStorage.getItem(storageKey) || '{}') }; }
 catch { state = fresh(); }
+if (!selectedEventId && state.eventId) selectedEventId = String(state.eventId);
 state.page = Math.max(0, Math.min(questions.length - 1, Number(state.page) || 0));
 let outbox;
 try { outbox = JSON.parse(localStorage.getItem(outboxKey) || '[]'); }
@@ -135,7 +136,7 @@ function renderSettings() {
   eventSelect.append(new Option(events.length ? 'انتخاب رویداد' : 'رویدادی تنظیم نشده', ''));
   events.forEach(event => eventSelect.append(new Option(`${event.name}${event.location ? ` — ${event.location}` : ''}`, String(event.id))));
   eventSelect.value = selectedEventId;
-  eventSelect.addEventListener('change', () => { selectedEventId = eventSelect.value; if (selectedEventId) localStorage.setItem(eventKey, selectedEventId); else localStorage.removeItem(eventKey); updateHeader(); message('رویداد فعال ذخیره شد.', 'success'); });
+  eventSelect.addEventListener('change', () => { selectedEventId = eventSelect.value; state.eventId = selectedEventId; if (selectedEventId) localStorage.setItem(eventKey, selectedEventId); else localStorage.removeItem(eventKey); save(); updateHeader(); message('رویداد فعال ذخیره شد.', 'success'); });
   card.append(eventSelect, node('p', 'hint', selectedEventId ? 'این رویداد برای مشتری‌های جدید استفاده می‌شود تا زمانی که تغییرش دهید.' : 'برای ثبت‌های جدید هنوز رویدادی انتخاب نشده است.'));
   const actions = node('div', 'actions');
   const sync = button('همگام‌سازی اکنون', async () => { sync.disabled = true; await syncOutbox(); sync.disabled = false; });
