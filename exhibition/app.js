@@ -148,7 +148,7 @@ function renderQuestion(q) {
   if (q.choices) {
     const choices = node('div', 'choices');
     const selected = Array.isArray(state.answers[q.key]) ? state.answers[q.key] : [];
-    [...q.choices, ...(q.choices.includes('خیر') ? [] : ['خیر'])].forEach(value => {
+    q.choices.forEach(value => {
       const label = node('label', 'choice');
       const input = document.createElement('input');
       input.type = q.single ? 'radio' : 'checkbox';
@@ -172,14 +172,6 @@ function renderQuestion(q) {
     field.disabled = state.answers[q.key] === 'خیر';
     field.addEventListener('input', () => answer(q.key, field.value));
     block.append(field);
-    if (!q.required) {
-      const label = node('label', 'choice');
-      const checkbox = document.createElement('input');
-      checkbox.type = 'checkbox'; checkbox.checked = state.answers[q.key] === 'خیر';
-      checkbox.addEventListener('change', () => { answer(q.key, checkbox.checked ? 'خیر' : ''); render(); });
-      label.append(checkbox, node('span', '', 'خیر'));
-      block.append(label);
-    }
   }
   return block;
 }
@@ -188,8 +180,6 @@ function validate() {
     const value = state.answers[q.key];
     if (q.required) {
       if (!/^0?9\d{9}$/.test(digits(value))) return `شماره تلفن همراه را به‌درستی وارد کنید.`;
-    } else if (value == null || value === '' || Array.isArray(value) && value.length === 0) {
-      return `برای «${q.key}» پاسخ دهید یا «خیر» را انتخاب کنید.`;
     }
   }
   return '';
