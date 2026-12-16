@@ -84,6 +84,12 @@ if (starts_with($path, '/debug/')) {
 ensure_remote_schema($conn);
 crm_debug_mark('ensure_remote_schema');
 
+// Exhibition survey kiosk submissions do not require a CRM user login.
+require_once __DIR__ . '/exhibition_clients.php';
+if (crm_handle_exhibition_client_public($conn, $method, $path)) {
+    exit;
+}
+
 // --- Public (kept for older clients that expected health after schema) ---
 if ($path === '/ping' && $method === 'GET') {
     header('Content-Type: text/plain; charset=utf-8');
@@ -143,6 +149,10 @@ if ($path === '/auth/login' && $method === 'POST') {
 $user = require_auth($conn);
 crm_debug_mark('auth_ok', $user['username'] ?? '');
 crm_schedule_perf_index_build($conn);
+
+if (crm_handle_exhibition_clients_admin($conn, $method, $path)) {
+    exit;
+}
 
 if ($path === '/auth/me' && $method === 'GET') {
     json_out(['id' => $user['id'], 'username' => $user['username'], 'role' => $user['role']]);
