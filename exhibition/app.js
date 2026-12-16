@@ -59,6 +59,12 @@ function node(tag, className, value) {
   if (value !== undefined) el.textContent = value;
   return el;
 }
+function updateHeader() {
+  const header = document.querySelector('#event-header');
+  if (!header) return;
+  const activeEvent = selectedEventId && events.find(event => String(event.id) === String(selectedEventId));
+  header.textContent = activeEvent ? activeEvent.name : 'لطفاً از بخش تنظیمات یک رویداد انتخاب کنید';
+}
 function button(label, action, secondary = false) {
   const el = node('button', secondary ? 'secondary' : '', label);
   el.type = 'button';
@@ -112,6 +118,7 @@ async function loadEvents() {
     if (response.ok && Array.isArray(body.items)) {
       events = body.items;
       if (selectedEventId && !events.some(event => String(event.id) === String(selectedEventId))) selectedEventId = '';
+      updateHeader();
     }
   } catch { /* offline: keep the previously selected event */ }
 }
@@ -126,7 +133,7 @@ function renderSettings() {
   eventSelect.append(new Option(events.length ? 'انتخاب رویداد' : 'رویدادی تنظیم نشده', ''));
   events.forEach(event => eventSelect.append(new Option(`${event.name}${event.location ? ` — ${event.location}` : ''}`, String(event.id))));
   eventSelect.value = selectedEventId;
-  eventSelect.addEventListener('change', () => { selectedEventId = eventSelect.value; if (selectedEventId) localStorage.setItem(eventKey, selectedEventId); else localStorage.removeItem(eventKey); message('رویداد فعال ذخیره شد.', 'success'); });
+  eventSelect.addEventListener('change', () => { selectedEventId = eventSelect.value; if (selectedEventId) localStorage.setItem(eventKey, selectedEventId); else localStorage.removeItem(eventKey); updateHeader(); message('رویداد فعال ذخیره شد.', 'success'); });
   card.append(eventSelect, node('p', 'hint', selectedEventId ? 'این رویداد برای مشتری‌های جدید استفاده می‌شود تا زمانی که تغییرش دهید.' : 'برای ثبت‌های جدید هنوز رویدادی انتخاب نشده است.'));
   const actions = node('div', 'actions');
   const sync = button('همگام‌سازی اکنون', async () => { sync.disabled = true; await syncOutbox(); sync.disabled = false; });
@@ -236,6 +243,7 @@ async function uploadCard(file) {
 }
 function render() {
   app.replaceChildren();
+  updateHeader();
   const topActions = node('div', 'top-actions');
   topActions.append(button(`تنظیمات${outbox.length ? ` (${outbox.length})` : ''}`, () => { view = 'settings'; render(); }, true));
   app.append(topActions);
