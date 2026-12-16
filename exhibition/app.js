@@ -1,5 +1,6 @@
 const api = new URL('../api/exhibition-clients', location.href);
 const storageKey = 'startech-exhibition-draft-v1';
+const outboxKey = 'startech-exhibition-outbox-v1';
 const questions = [
   [
     { key: 'نام و نام خانوادگی', type: 'text' },
@@ -39,8 +40,13 @@ let state;
 try { state = { ...fresh(), ...JSON.parse(localStorage.getItem(storageKey) || '{}') }; }
 catch { state = fresh(); }
 state.page = Math.max(0, Math.min(questions.length - 1, Number(state.page) || 0));
+let outbox;
+try { outbox = JSON.parse(localStorage.getItem(outboxKey) || '[]'); }
+catch { outbox = []; }
+let view = 'survey';
 const app = document.querySelector('#app');
 const save = () => localStorage.setItem(storageKey, JSON.stringify(state));
+const saveOutbox = () => localStorage.setItem(outboxKey, JSON.stringify(outbox));
 const digits = value => String(value).replace(/[۰-۹٠-٩]/g, c => String('۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩'.indexOf(c) % 10)).replace(/\D/g, '');
 
 function node(tag, className, value) {
@@ -61,6 +67,51 @@ function message(text, kind = 'error') {
   const el = node('p', kind, text);
   el.id = 'message';
   document.querySelector('.card')?.append(el);
+}
+function queueCurrentSubmission() {
+  const answers = { ...state.answers, 'شماره تلفن': digits(state.answers['شماره تلفن']) };
+  if (!outbox.some(item => item.requestId === state.requestId)) {
+    outbox.push({ requestId: state.requestId, answers, queuedAt: Date.now() });
+    saveOutbox();
+  }
+  state.queued = true;
+  state.complete = true;
+  save();
+}
+async function syncOutbox() {
+  if (!navigator.onLine || !outbox.length) return;
+  const pending = [...outbox];
+  for (const item of pending) {
+    try {
+      const response = await fetch(api, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ requestId: item.requestId, answers: item.answers }),
+      });
+      const body = await response.json();
+      if (!response.ok || !/^\d+$/.test(String(body.clientId))) throw new Error(body.error || 'همگام‌سازی ناموفق بود');
+      outbox = outbox.filter(entry => entry.requestId !== item.requestId);
+      saveOutbox();
+      if (state.requestId === item.requestId && !state.clientId) {
+        state.clientId = String(body.clientId);
+        state.queued = false;
+        state.complete = false;
+        save();
+      }
+    } catch { break; }
+  }
+  render();
+}
+function renderSettings() {
+  app.replaceChildren();
+  const card = node('section', 'card');
+  card.append(node('h2', '', 'تنظیمات همگام‌سازی'));
+  card.append(node('p', 'hint', navigator.onLine ? 'اتصال اینترنت برقرار است.' : 'اتصال اینترنت قطع است. اطلاعات در دستگاه ذخیره می‌شود.'));
+  card.append(node('p', outbox.length ? 'offline' : 'success', outbox.length ? `${outbox.length} ثبت در صف همگام‌سازی است.` : 'صف همگام‌سازی خالی است.'));
+  const actions = node('div', 'actions');
+  const sync = button('همگام‌سازی اکنون', async () => { sync.disabled = true; await syncOutbox(); sync.disabled = false; });
+  sync.disabled = !navigator.onLine || !outbox.length;
+  actions.append(sync, button('بازگشت به فرم', () => { view = 'survey'; render(); }, true));
+  card.append(actions); app.append(card);
 }
 function answer(key, value) { state.answers[key] = value; save(); }
 function renderQuestion(q) {
@@ -132,8 +183,8 @@ async function submit() {
     state.clientId = String(body.clientId);
     save(); render();
   } catch (error) {
-    message(`ارسال انجام نشد. اطلاعات روی این دستگاه محفوظ است. ${error.message}`);
-    submitButton.disabled = false;
+    queueCurrentSubmission();
+    render();
   }
 }
 async function uploadCard(file) {
@@ -164,6 +215,10 @@ async function uploadCard(file) {
 }
 function render() {
   app.replaceChildren();
+  const topActions = node('div', 'top-actions');
+  topActions.append(button(`تنظیمات${outbox.length ? ` (${outbox.length})` : ''}`, () => { view = 'settings'; render(); }, true));
+  app.append(topActions);
+  if (view === 'settings') return renderSettings();
   if (!navigator.onLine) app.append(node('p', 'offline', 'اتصال اینترنت قطع است. پاسخ‌ها روی این دستگاه ذخیره می‌شوند.'));
   const card = node('section', 'card');
   app.append(card);
@@ -187,6 +242,12 @@ function render() {
     }
     return;
   }
+  if (state.queued) {
+    card.append(node('p', 'step', 'ثبت محلی شد'), node('p', 'offline', 'اطلاعات روی این دستگاه ذخیره شد و پس از اتصال اینترنت برای CRM ارسال می‌شود.'));
+    card.append(button('همگام‌سازی اکنون', syncOutbox, !navigator.onLine));
+    card.append(button('مشتری جدید', () => { state = fresh(); save(); render(); }, true));
+    return;
+  }
   card.append(node('div', 'step', `صفحه ${state.page + 1} از ${questions.length}`));
   const progress = node('div', 'progress'); const fill = node('span');
   fill.style.width = `${(state.page + 1) / questions.length * 100}%`;
@@ -202,6 +263,8 @@ function render() {
   card.append(actions);
 }
 window.addEventListener('online', render);
+window.addEventListener('online', syncOutbox);
 window.addEventListener('offline', render);
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js');
 save(); render();
+syncOutbox();
