@@ -118,6 +118,10 @@ function handle_duplicate_registration_route(mysqli $conn, string $path, string 
         duplicate_serial_send_confirmation($conn, (int) $resendMatch[1]);
         return;
     }
+    if ($method === 'POST' && $path === '/duplicate-serials/reviews') {
+        duplicate_serial_mark_reviewed($conn);
+        return;
+    }
     if ($method === 'GET' && $path === '/duplicate-serials') {
         duplicate_serial_groups($conn);
         return;
@@ -266,6 +270,66 @@ function duplicate_serial_send_confirmation(mysqli $conn, int $id): void {
     json_out(['registration' => $mapped, 'smsSent' => $sent, 'smsError' => $sent ? null : (is_string($result) ? $result : 'ارسال پیامک تأیید ناموفق بود')]);
 }
 
+/** Save review state separately so no existing registration table/index is altered. */
+function duplicate_serial_mark_reviewed(mysqli $conn): void {
+    if (!table_exists($conn, 'sms_duplicate_serial_registrations')) json_error('Duplicate registrations are unavailable', 503);
+    $body = body_json();
+    $serial = strtoupper(trim((string) ($body['serial'] ?? '')));
+    $phone = trim((string) ($body['phone'] ?? ''));
+    if ($serial === '' || $phone === '') json_error('Serial and phone are required', 400);
+
+    $stmt = duplicate_prepare($conn, 'SELECT id FROM sms_duplicate_serial_registrations WHERE serial=? AND phone=? LIMIT 1');
+    $stmt->bind_param('ss', $serial, $phone);
+    $stmt->execute();
+    $valid = stmt_fetch_assoc($stmt) !== null;
+    $stmt->close();
+    if (!$valid) {
+        $inventoryTable = serials_table($conn);
+        $stmt = duplicate_prepare($conn, "SELECT id FROM `$inventoryTable` WHERE serial=? AND phone=? LIMIT 1");
+        $stmt->bind_param('ss', $serial, $phone);
+        $stmt->execute();
+        $hasOriginalRow = stmt_fetch_assoc($stmt) !== null;
+        $stmt->close();
+        if ($hasOriginalRow) {
+            $stmt = duplicate_prepare($conn, 'SELECT id FROM sms_duplicate_serial_registrations WHERE serial=? LIMIT 1');
+            $stmt->bind_param('s', $serial);
+            $stmt->execute();
+            $valid = stmt_fetch_assoc($stmt) !== null;
+            $stmt->close();
+        }
+    }
+    if (!$valid) {
+        $stmt = duplicate_prepare($conn, 'SELECT id FROM sms_duplicate_serial_registrations WHERE serial=? AND original_phone=? LIMIT 1');
+        $stmt->bind_param('ss', $serial, $phone);
+        $stmt->execute();
+        $valid = stmt_fetch_assoc($stmt) !== null;
+        $stmt->close();
+    }
+    if (!$valid) json_error('Registration not found in this duplicate serial group', 404);
+
+    // This small side table keeps review reads/writes isolated from the large
+    // registration table. It has only a composite primary key and no scan index.
+    if (!table_exists($conn, 'crm_duplicate_serial_reviews')) {
+        $created = $conn->query("CREATE TABLE IF NOT EXISTS crm_duplicate_serial_reviews (
+            serial VARCHAR(50) NOT NULL,
+            phone VARCHAR(20) NOT NULL,
+            reviewed_at_ms BIGINT NOT NULL,
+            PRIMARY KEY (serial, phone)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
+        if (!$created) json_error('Could not prepare duplicate review storage: ' . $conn->error, 500);
+    }
+    $now = (int) round(microtime(true) * 1000);
+    $stmt = duplicate_prepare($conn, 'INSERT INTO crm_duplicate_serial_reviews (serial, phone, reviewed_at_ms) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE reviewed_at_ms=VALUES(reviewed_at_ms)');
+    $stmt->bind_param('ssi', $serial, $phone, $now);
+    if (!$stmt->execute()) {
+        $error = $stmt->error;
+        $stmt->close();
+        json_error('Could not save review status: ' . $error, 500);
+    }
+    $stmt->close();
+    json_out(['ok' => true, 'reviewedAt' => $now]);
+}
+
 /** Pagination counts serial groups, never individual registrations. */
 function duplicate_serial_groups(mysqli $conn): void {
     $page = max(1, (int) ($_GET['page'] ?? 1));
@@ -346,12 +410,24 @@ function duplicate_serial_group_rows(mysqli $conn): void {
         $smsStatuses[-(int) $statusRow['id']] = !empty($statusRow['created_by_admin']) ? (string) $statusRow['confirmation_sms_status'] : null;
     }
     $statusStmt->close();
+    $reviewedPhones = [];
+    if (table_exists($conn, 'crm_duplicate_serial_reviews')) {
+        $reviewStmt = duplicate_prepare($conn, 'SELECT phone, reviewed_at_ms FROM crm_duplicate_serial_reviews WHERE serial=?');
+        $reviewStmt->bind_param('s', $serial);
+        $reviewStmt->execute();
+        $reviewResult = $reviewStmt->get_result();
+        while ($review = $reviewResult->fetch_assoc()) {
+            $reviewedPhones[(string) $review['phone']] = (int) $review['reviewed_at_ms'];
+        }
+        $reviewStmt->close();
+    }
     while ($row = $result->fetch_assoc()) {
         if ((int) $row['id'] > 0) $hasOriginal = true;
         $mapped = row_to_serial($row);
         $mapped['isOriginalRegistration'] = (int) $row['id'] > 0;
         $mapped['submittedAt'] = (int) $row['id'] < 0 ? (int) ($row['sync_updated_ms'] ?? 0) : null;
         $mapped['confirmationSmsStatus'] = $smsStatuses[(int) $row['id']] ?? null;
+        $mapped['reviewedAt'] = $reviewedPhones[(string) ($row['phone'] ?? '')] ?? null;
         $items[] = $mapped;
     }
     $stmt->close();
@@ -361,6 +437,7 @@ function duplicate_serial_group_rows(mysqli $conn): void {
         'isOriginalRegistration' => true, 'isDuplicate' => false,
         'needsCompletion' => false, 'missingCity' => false, 'missingKm' => false,
         'historicalOnly' => true,
+        'reviewedAt' => $reviewedPhones[(string) $first['original_phone']] ?? null,
     ]);
     json_out(['serial' => $serial, 'items' => $items]);
 }
