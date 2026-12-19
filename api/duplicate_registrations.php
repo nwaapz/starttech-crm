@@ -30,7 +30,7 @@ function duplicate_registrations_available(mysqli $conn): bool {
             UNIQUE KEY uq_sms_duplicate_serial_phone (serial, phone),
             KEY idx_sms_duplicate_phone_pending (phone, completed_at_ms, registered_at_ms),
             KEY idx_sms_duplicate_serial (serial)
-        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
         if (!$created) return $ready = false;
     }
     foreach (['date_jalali' => 'VARCHAR(32) NULL', 'completion_reminder_sent_at' => 'BIGINT NULL', 'confirmation_sms_status' => "VARCHAR(16) NOT NULL DEFAULT 'pending'", 'confirmation_sms_sent_at_ms' => 'BIGINT NULL', 'created_by_admin' => 'TINYINT(1) NOT NULL DEFAULT 0'] as $name => $type) {
@@ -43,7 +43,7 @@ function duplicate_registrations_available(mysqli $conn): bool {
 
 function registration_read_source(mysqli $conn, string $table): string {
     if (!duplicate_registrations_available($conn)) return "`$table`";
-    $columns = $conn->query("SHOW COLUMNS FROM `$table`");
+    $columns = $conn->query("SHOW FULL COLUMNS FROM `$table`");
     $original = [];
     $duplicate = [];
     $overrides = [
@@ -55,11 +55,19 @@ function registration_read_source(mysqli $conn, string $table): string {
     ];
     while ($column = $columns->fetch_assoc()) {
         $name = $column['Field'];
-        $original[] = $name === 'id' ? 'CAST(o.id AS SIGNED) AS id' : "o.`$name`";
-        $duplicate[] = ($overrides[$name] ?? "o.`$name`") . " AS `$name`";
+        $originalExpr = $name === 'id' ? 'CAST(o.id AS SIGNED)' : "o.`$name`";
+        $duplicateExpr = $overrides[$name] ?? "o.`$name`";
+        // The inventory and SMS tables can inherit different database collations.
+        // Give both sides of each textual UNION column the same explicit collation.
+        if (!empty($column['Collation'])) {
+            $originalExpr .= ' COLLATE utf8mb4_unicode_ci';
+            $duplicateExpr .= ' COLLATE utf8mb4_unicode_ci';
+        }
+        $original[] = $originalExpr . " AS `$name`";
+        $duplicate[] = $duplicateExpr . " AS `$name`";
     }
     return '(SELECT ' . implode(',', $original) . " FROM `$table` o UNION ALL SELECT " .
-        implode(',', $duplicate) . " FROM sms_duplicate_serial_registrations d LEFT JOIN `$table` o ON o.serial=d.serial) registration_rows";
+        implode(',', $duplicate) . " FROM sms_duplicate_serial_registrations d LEFT JOIN `$table` o ON o.serial COLLATE utf8mb4_unicode_ci = d.serial COLLATE utf8mb4_unicode_ci) registration_rows";
 }
 
 function duplicate_registration_row(mysqli $conn, int $id): ?array {
@@ -257,7 +265,7 @@ function duplicate_serial_groups(mysqli $conn): void {
     $where = "(d.serial LIKE ? ESCAPE '!' OR EXISTS (
         SELECT 1 FROM sms_duplicate_serial_registrations s
         WHERE s.serial=d.serial AND (s.phone LIKE ? ESCAPE '!' OR s.original_phone LIKE ? ESCAPE '!')
-    ) OR EXISTS (SELECT 1 FROM `$table` o WHERE o.serial=d.serial AND o.phone LIKE ? ESCAPE '!'))";
+    ) OR EXISTS (SELECT 1 FROM `$table` o WHERE o.serial COLLATE utf8mb4_unicode_ci = d.serial COLLATE utf8mb4_unicode_ci AND o.phone LIKE ? ESCAPE '!'))";
     $stmt = duplicate_prepare($conn, "SELECT COUNT(DISTINCT d.serial) AS total FROM sms_duplicate_serial_registrations d WHERE $where");
     $stmt->bind_param('ssss', $serialLike, $phoneLike, $phoneLike, $phoneLike);
     $stmt->execute();
