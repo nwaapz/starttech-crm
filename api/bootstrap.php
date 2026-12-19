@@ -1194,6 +1194,7 @@ function row_to_serial(array $row, ?array $smsProcessing = null, ?string $knownC
     }
     return [
         'id' => (int) $row['id'],
+        'isDuplicate' => (int) $row['id'] < 0,
         'serial' => (string) $row['serial'],
         'phone' => $phone !== '' ? $phone : null,
         'date' => $date,

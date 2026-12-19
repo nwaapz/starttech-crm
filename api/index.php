@@ -147,6 +147,8 @@ if ($path === '/auth/login' && $method === 'POST') {
 
 // Everything below requires auth
 $user = require_auth($conn);
+require_once __DIR__ . '/duplicate_registrations.php';
+handle_duplicate_registration_route($conn, $path, $method);
 crm_debug_mark('auth_ok', $user['username'] ?? '');
 crm_schedule_perf_index_build($conn);
 
@@ -162,6 +164,10 @@ if ($path === '/sync' && $method === 'GET') {
     $table = serials_table($conn);
     $since = (int) ($_GET['since'] ?? 0);
     $stats = serial_cached_stats($conn, $table, $since === 0);
+    if (duplicate_registrations_available($conn)) {
+        $extra = (int) $conn->query('SELECT COUNT(*) AS c FROM sms_duplicate_serial_registrations')->fetch_assoc()['c'];
+        $stats['registered'] += $extra;
+    }
     crm_debug_mark('sync_cached_stats', 'since=' . $since);
     $now = (int) (microtime(true) * 1000);
     require_once __DIR__ . '/activity_store.php';
@@ -200,13 +206,14 @@ if ($path === '/stats/registrations-by-day' && $method === 'GET') {
         $to = $tmp;
     }
     $table = serials_table($conn);
+    $readSource = registration_read_source($conn, $table);
     $hasJalali = column_exists($conn, $table, 'date_jalali');
     $counts = [];
 
     // 1) Rows that already have Jalali date_jalali
     if ($hasJalali) {
         $sql = "SELECT LEFT(date_jalali, 10) AS day, COUNT(*) AS c
-                FROM `$table`
+                FROM $readSource
                 WHERE " . is_registered_sql() . "
                   AND date_jalali IS NOT NULL AND date_jalali <> ''
                   AND date_jalali >= ? AND date_jalali <= ?
@@ -239,7 +246,7 @@ if ($path === '/stats/registrations-by-day' && $method === 'GET') {
             ? "AND (date_jalali IS NULL OR date_jalali = '')"
             : '';
         $sql = "SELECT DATE(`time`) AS gday, COUNT(*) AS c
-                FROM `$table`
+                FROM $readSource
                 WHERE " . is_registered_sql() . "
                   AND `time` IS NOT NULL
                   AND `time` >= ? AND `time` < DATE_ADD(?, INTERVAL 1 DAY)
@@ -290,6 +297,8 @@ if ($path === '/stats/registrations-by-day' && $method === 'GET') {
 
 if ($path === '/serials' && $method === 'GET') {
     $table = serials_table($conn);
+    $readSource = registration_read_source($conn, $table);
+    $hasDuplicates = duplicate_registrations_available($conn);
     $page = max(1, (int) ($_GET['page'] ?? 1));
     $limit = min(500, max(1, (int) ($_GET['limit'] ?? 50)));
     $offset = ($page - 1) * $limit;
@@ -458,8 +467,8 @@ if ($path === '/serials' && $method === 'GET') {
     // lookups + filesort (~20s on this host), so fall back to the sync-stamp order until it exists.
     // Selective filters keep date order and the optimizer's own index choice.
     $broadRegisteredList = $registeredParam === 'true' && $search === '' && $groupIds === [] && $provinceId === '';
-    $hasRegDateIndex = $broadRegisteredList && serial_table_has_index($conn, $table, 'idx_serials_reg_date');
-    $sortByDate = $registeredParam === 'true' && (!$broadRegisteredList || $hasRegDateIndex);
+    $hasRegDateIndex = !$hasDuplicates && $broadRegisteredList && serial_table_has_index($conn, $table, 'idx_serials_reg_date');
+    $sortByDate = !$hasDuplicates && $registeredParam === 'true' && (!$broadRegisteredList || $hasRegDateIndex);
     $order = serial_list_order_sql($conn, $table, $sortByDate);
     $indexHint = $hasRegDateIndex ? 'FORCE INDEX (idx_serials_reg_date)' : '';
     if ($broadRegisteredList && !$hasRegDateIndex) {
@@ -481,8 +490,8 @@ if ($path === '/serials' && $method === 'GET') {
         }
         return [implode(' AND ', $w), $t, $p];
     };
-    $runList = static function (string $whereSql, string $types, array $params) use ($conn, $table, $order, $limit, $offset, $indexHint): array {
-        $stmt = $conn->prepare("SELECT * FROM `$table` $indexHint WHERE $whereSql $order LIMIT ? OFFSET ?");
+    $runList = static function (string $whereSql, string $types, array $params) use ($conn, $table, $readSource, $order, $limit, $offset, $indexHint): array {
+        $stmt = $conn->prepare("SELECT * FROM $readSource $indexHint WHERE $whereSql $order LIMIT ? OFFSET ?");
         if (!$stmt) {
             json_error('DB prepare failed: ' . $conn->error, 500);
         }
@@ -497,7 +506,7 @@ if ($path === '/serials' && $method === 'GET') {
         }
         $stmt->close();
         if (crm_debug_enabled()) {
-            crm_debug_mark('serials_list_plan', trim($indexHint . ' ' . $order) . ' | ' . crm_debug_explain($conn, "SELECT * FROM `$table` $indexHint WHERE $whereSql $order LIMIT ? OFFSET ?", $types2, $params2));
+            crm_debug_mark('serials_list_plan', trim($indexHint . ' ' . $order) . ' | ' . crm_debug_explain($conn, "SELECT * FROM $readSource $indexHint WHERE $whereSql $order LIMIT ? OFFSET ?", $types2, $params2));
         }
         return $rows;
     };
@@ -520,7 +529,7 @@ if ($path === '/serials' && $method === 'GET') {
         $useSubstring = $rawRows === [] && !$looksLikeFullSerial;
         if ($useSubstring && $fastFilter !== null && $page > 1) {
             // Empty later page: only switch modes if the prefix search had no matches at all.
-            $probe = $conn->prepare("SELECT 1 FROM `$table` WHERE $whereSql LIMIT 1");
+            $probe = $conn->prepare("SELECT 1 FROM $readSource WHERE $whereSql LIMIT 1");
             if ($probe) {
                 if ($types !== '') {
                     $probe->bind_param($types, ...$params);
@@ -546,7 +555,7 @@ if ($path === '/serials' && $method === 'GET') {
         $total = $offset + count($rawRows);
         crm_debug_mark('serials_count_skipped', 'total=' . $total . ' (page not full)');
     } elseif (
-        serial_list_uses_cached_total(
+        !$hasDuplicates && serial_list_uses_cached_total(
             $registeredParam,
             $search,
             $from,
@@ -560,7 +569,7 @@ if ($path === '/serials' && $method === 'GET') {
         $total = serial_cached_stats($conn, $table)['registered'];
         crm_debug_mark('serials_count_cached', 'total=' . $total);
     } else {
-        $countSql = "SELECT COUNT(*) AS c FROM `$table` WHERE $whereSql";
+        $countSql = "SELECT COUNT(*) AS c FROM $readSource WHERE $whereSql";
         if ($types !== '') {
             $countStmt = $conn->prepare($countSql);
             $countStmt->bind_param($types, ...$params);
