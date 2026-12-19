@@ -2,6 +2,17 @@
 /** Web registration reads include additional SMS clients. Inventory and device sync stay physical. */
 declare(strict_types=1);
 
+/** Fail with the actual SQL error instead of calling bind_param() on false. */
+function duplicate_prepare(mysqli $conn, string $sql): mysqli_stmt {
+    $stmt = $conn->prepare($sql);
+    if ($stmt === false) {
+        $reason = $conn->error ?: 'unknown database error';
+        error_log('[duplicate registrations] prepare failed: ' . $reason . ' SQL=' . $sql);
+        json_error('Duplicate registrations database query failed: ' . $reason, 500);
+    }
+    return $stmt;
+}
+
 function duplicate_registrations_available(mysqli $conn): bool {
     static $ready = null;
     if ($ready !== null) return $ready;
@@ -98,7 +109,7 @@ function handle_duplicate_registration_route(mysqli $conn, string $path, string 
             json_error('Invalid registration fields', 400);
         }
         $table = serials_table($conn);
-        $stmt = $conn->prepare("SELECT * FROM `$table` WHERE serial=? LIMIT 1");
+        $stmt = duplicate_prepare($conn, "SELECT * FROM `$table` WHERE serial=? LIMIT 1");
         $stmt->bind_param('s', $serial);
         $stmt->execute();
         $inventory = stmt_fetch_assoc($stmt);
@@ -108,7 +119,7 @@ function handle_duplicate_registration_route(mysqli $conn, string $path, string 
             json_error('برای انتقال به سریال استفاده‌نشده، ثبت اصلی باید اصلاح شود.', 409);
         }
         if (comms_normalize_phone((string) ($inventory['phone'] ?? '')) === $phone) json_error('This phone already has the original registration', 409);
-        $stmt = $conn->prepare('SELECT id FROM sms_duplicate_serial_registrations WHERE serial=? AND phone=? AND id<>?');
+        $stmt = duplicate_prepare($conn, 'SELECT id FROM sms_duplicate_serial_registrations WHERE serial=? AND phone=? AND id<>?');
         $stmt->bind_param('ssi', $serial, $phone, $id);
         $stmt->execute();
         $exists = stmt_fetch_assoc($stmt);
@@ -116,7 +127,7 @@ function handle_duplicate_registration_route(mysqli $conn, string $path, string 
         if ($exists) json_error('This phone already has this registration', 409);
         $updated = array_replace($inventory, ['phone' => $phone, 'city' => $city, 'km' => $km]);
         $completed = serial_needs_completion($updated) ? null : (int) round(microtime(true) * 1000);
-        $stmt = $conn->prepare('UPDATE sms_duplicate_serial_registrations SET serial=?, phone=?, date_jalali=?, city=?, km=?, completed_at_ms=? WHERE id=?');
+        $stmt = duplicate_prepare($conn, 'UPDATE sms_duplicate_serial_registrations SET serial=?, phone=?, date_jalali=?, city=?, km=?, completed_at_ms=? WHERE id=?');
         $stmt->bind_param('ssssiii', $serial, $phone, $date, $city, $km, $completed, $id);
         $stmt->execute();
         $stmt->close();
@@ -128,7 +139,7 @@ function handle_duplicate_registration_route(mysqli $conn, string $path, string 
     if ($result !== true) json_error(is_string($result) ? $result : 'SMS send failed', 502);
     if ($reminder) {
         $now = (int) round(microtime(true) * 1000);
-        $stmt = $conn->prepare('UPDATE sms_duplicate_serial_registrations SET completion_reminder_sent_at=? WHERE id=?');
+        $stmt = duplicate_prepare($conn, 'UPDATE sms_duplicate_serial_registrations SET completion_reminder_sent_at=? WHERE id=?');
         $stmt->bind_param('ii', $now, $id);
         $stmt->execute();
         $stmt->close();
@@ -150,7 +161,7 @@ function duplicate_serial_create(mysqli $conn): void {
         json_error('سریال، شماره موبایل، شهر و کیلومتر معتبر لازم است', 400);
     }
     $table = serials_table($conn);
-    $stmt = $conn->prepare("SELECT * FROM `$table` WHERE serial=? LIMIT 1");
+    $stmt = duplicate_prepare($conn, "SELECT * FROM `$table` WHERE serial=? LIMIT 1");
     $stmt->bind_param('s', $serial);
     $stmt->execute();
     $inventory = stmt_fetch_assoc($stmt);
@@ -163,7 +174,7 @@ function duplicate_serial_create(mysqli $conn): void {
     $isSeller = serial_is_seller($inventory);
     if (!$isSeller && $km === null) json_error('کیلومتر برای این سریال لازم است', 400);
     if ($isSeller) $km = null;
-    $stmt = $conn->prepare('SELECT id FROM sms_duplicate_serial_registrations WHERE serial=? AND phone=? LIMIT 1');
+    $stmt = duplicate_prepare($conn, 'SELECT id FROM sms_duplicate_serial_registrations WHERE serial=? AND phone=? LIMIT 1');
     $stmt->bind_param('ss', $serial, $phone);
     $stmt->execute();
     $existing = stmt_fetch_assoc($stmt);
@@ -172,7 +183,7 @@ function duplicate_serial_create(mysqli $conn): void {
     $now = (int) round(microtime(true) * 1000);
     $jalali = today_jalali_date();
     $status = 'pending';
-    $stmt = $conn->prepare('INSERT INTO sms_duplicate_serial_registrations (serial, phone, original_phone, city, km, is_duplicate, registered_at_ms, completed_at_ms, date_jalali, confirmation_sms_status, created_by_admin) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, 1)');
+    $stmt = duplicate_prepare($conn, 'INSERT INTO sms_duplicate_serial_registrations (serial, phone, original_phone, city, km, is_duplicate, registered_at_ms, completed_at_ms, date_jalali, confirmation_sms_status, created_by_admin) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, 1)');
     $stmt->bind_param('ssssiiiss', $serial, $phone, $originalPhone, $city, $km, $now, $now, $jalali, $status);
     try {
         $stmt->execute();
@@ -191,7 +202,7 @@ function duplicate_serial_send_confirmation(mysqli $conn, int $id): void {
     require_once __DIR__ . '/comms_store.php';
     $row = duplicate_registration_row($conn, $id);
     if (!$row) json_error('Registration not found', 404);
-    $stmt = $conn->prepare("UPDATE sms_duplicate_serial_registrations SET confirmation_sms_status='sending' WHERE id=? AND created_by_admin=1 AND confirmation_sms_status IN ('pending','failed')");
+    $stmt = duplicate_prepare($conn, "UPDATE sms_duplicate_serial_registrations SET confirmation_sms_status='sending' WHERE id=? AND created_by_admin=1 AND confirmation_sms_status IN ('pending','failed')");
     $stmt->bind_param('i', $id);
     $stmt->execute();
     $claimed = $stmt->affected_rows === 1;
@@ -205,7 +216,7 @@ function duplicate_serial_send_confirmation(mysqli $conn, int $id): void {
     $sent = $result === true;
     $status = $sent ? 'sent' : 'failed';
     $sentAt = $sent ? (int) round(microtime(true) * 1000) : null;
-    $stmt = $conn->prepare('UPDATE sms_duplicate_serial_registrations SET confirmation_sms_status=?, confirmation_sms_sent_at_ms=? WHERE id=?');
+    $stmt = duplicate_prepare($conn, 'UPDATE sms_duplicate_serial_registrations SET confirmation_sms_status=?, confirmation_sms_sent_at_ms=? WHERE id=?');
     $stmt->bind_param('sii', $status, $sentAt, $id);
     $stmt->execute();
     $stmt->close();
@@ -228,17 +239,31 @@ function duplicate_serial_groups(mysqli $conn): void {
     $serialLike = str_replace(['!', '%', '_'], ['!!', '!%', '!_'], $search) . '%';
     $phoneLike = str_replace(['!', '%', '_'], ['!!', '!%', '!_'], $phoneSearch) . '%';
     $table = serials_table($conn);
+    $offset = ($page - 1) * $limit;
+    if ($search === '') {
+        $countResult = $conn->query('SELECT COUNT(DISTINCT serial) AS total FROM sms_duplicate_serial_registrations');
+        if ($countResult === false) json_error('Duplicate registrations count failed: ' . $conn->error, 500);
+        $total = (int) ($countResult->fetch_assoc()['total'] ?? 0);
+        $listResult = $conn->query("SELECT serial, COUNT(*) + 1 AS registrations, MAX(registered_at_ms) AS latest
+            FROM sms_duplicate_serial_registrations GROUP BY serial
+            ORDER BY latest DESC, serial ASC LIMIT $limit OFFSET $offset");
+        if ($listResult === false) json_error('Duplicate registrations list failed: ' . $conn->error, 500);
+        $items = [];
+        while ($row = $listResult->fetch_assoc()) {
+            $items[] = ['serial' => $row['serial'], 'registrationCount' => (int) $row['registrations'], 'latestSubmissionAt' => (int) $row['latest']];
+        }
+        json_out(['items' => $items, 'total' => $total, 'page' => $page, 'limit' => $limit]);
+    }
     $where = "(d.serial LIKE ? ESCAPE '!' OR EXISTS (
         SELECT 1 FROM sms_duplicate_serial_registrations s
         WHERE s.serial=d.serial AND (s.phone LIKE ? ESCAPE '!' OR s.original_phone LIKE ? ESCAPE '!')
     ) OR EXISTS (SELECT 1 FROM `$table` o WHERE o.serial=d.serial AND o.phone LIKE ? ESCAPE '!'))";
-    $stmt = $conn->prepare("SELECT COUNT(DISTINCT d.serial) AS total FROM sms_duplicate_serial_registrations d WHERE $where");
+    $stmt = duplicate_prepare($conn, "SELECT COUNT(DISTINCT d.serial) AS total FROM sms_duplicate_serial_registrations d WHERE $where");
     $stmt->bind_param('ssss', $serialLike, $phoneLike, $phoneLike, $phoneLike);
     $stmt->execute();
     $total = (int) (stmt_fetch_assoc($stmt)['total'] ?? 0);
     $stmt->close();
-    $offset = ($page - 1) * $limit;
-    $stmt = $conn->prepare("SELECT d.serial, COUNT(*) + 1 AS registrations, MAX(d.registered_at_ms) AS latest
+    $stmt = duplicate_prepare($conn, "SELECT d.serial, COUNT(*) + 1 AS registrations, MAX(d.registered_at_ms) AS latest
         FROM sms_duplicate_serial_registrations d WHERE $where
         GROUP BY d.serial ORDER BY latest DESC, d.serial ASC LIMIT ? OFFSET ?");
     $stmt->bind_param('ssssii', $serialLike, $phoneLike, $phoneLike, $phoneLike, $limit, $offset);
@@ -255,7 +280,7 @@ function duplicate_serial_groups(mysqli $conn): void {
 function duplicate_serial_group_rows(mysqli $conn): void {
     $serial = strtoupper(trim((string) ($_GET['serial'] ?? '')));
     if ($serial === '' || !duplicate_registrations_available($conn)) json_error('Serial group not found', 404);
-    $stmt = $conn->prepare('SELECT original_phone FROM sms_duplicate_serial_registrations WHERE serial=? ORDER BY registered_at_ms ASC, id ASC LIMIT 1');
+    $stmt = duplicate_prepare($conn, 'SELECT original_phone FROM sms_duplicate_serial_registrations WHERE serial=? ORDER BY registered_at_ms ASC, id ASC LIMIT 1');
     $stmt->bind_param('s', $serial);
     $stmt->execute();
     $first = stmt_fetch_assoc($stmt);
@@ -265,14 +290,14 @@ function duplicate_serial_group_rows(mysqli $conn): void {
     $source = registration_read_source($conn, $table);
     // Original row first; submitted timestamps and IDs keep ties stable. Edited dates
     // do not reorder the history of the additional submissions.
-    $stmt = $conn->prepare("SELECT * FROM $source WHERE serial=? ORDER BY (id > 0) DESC, sync_updated_ms ASC, id DESC");
+    $stmt = duplicate_prepare($conn, "SELECT * FROM $source WHERE serial=? ORDER BY (id > 0) DESC, sync_updated_ms ASC, id DESC");
     $stmt->bind_param('s', $serial);
     $stmt->execute();
     $result = $stmt->get_result();
     $items = [];
     $hasOriginal = false;
     $smsStatuses = [];
-    $statusStmt = $conn->prepare('SELECT id, confirmation_sms_status, created_by_admin FROM sms_duplicate_serial_registrations WHERE serial=?');
+    $statusStmt = duplicate_prepare($conn, 'SELECT id, confirmation_sms_status, created_by_admin FROM sms_duplicate_serial_registrations WHERE serial=?');
     $statusStmt->bind_param('s', $serial);
     $statusStmt->execute();
     $statusRows = $statusStmt->get_result();
