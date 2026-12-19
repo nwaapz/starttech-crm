@@ -5,8 +5,24 @@ declare(strict_types=1);
 function duplicate_registrations_available(mysqli $conn): bool {
     static $ready = null;
     if ($ready !== null) return $ready;
-    if (!table_exists($conn, 'sms_duplicate_serial_registrations')) return $ready = false;
-    foreach (['date_jalali' => 'VARCHAR(32) NULL', 'completion_reminder_sent_at' => 'BIGINT NULL'] as $name => $type) {
+    if (!table_exists($conn, 'sms_duplicate_serial_registrations')) {
+        $created = $conn->query("CREATE TABLE IF NOT EXISTS sms_duplicate_serial_registrations (
+            id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+            serial VARCHAR(50) NOT NULL,
+            phone VARCHAR(20) NOT NULL,
+            original_phone VARCHAR(20) NOT NULL,
+            city VARCHAR(100) DEFAULT NULL,
+            km INT DEFAULT NULL,
+            is_duplicate TINYINT(1) NOT NULL DEFAULT 1,
+            registered_at_ms BIGINT NOT NULL,
+            completed_at_ms BIGINT DEFAULT NULL,
+            UNIQUE KEY uq_sms_duplicate_serial_phone (serial, phone),
+            KEY idx_sms_duplicate_phone_pending (phone, completed_at_ms, registered_at_ms),
+            KEY idx_sms_duplicate_serial (serial)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+        if (!$created) return $ready = false;
+    }
+    foreach (['date_jalali' => 'VARCHAR(32) NULL', 'completion_reminder_sent_at' => 'BIGINT NULL', 'confirmation_sms_status' => "VARCHAR(16) NOT NULL DEFAULT 'pending'", 'confirmation_sms_sent_at_ms' => 'BIGINT NULL', 'created_by_admin' => 'TINYINT(1) NOT NULL DEFAULT 0'] as $name => $type) {
         if (!column_exists($conn, 'sms_duplicate_serial_registrations', $name)) {
             $conn->query("ALTER TABLE sms_duplicate_serial_registrations ADD COLUMN `$name` $type");
         }
@@ -43,6 +59,14 @@ function duplicate_registration_row(mysqli $conn, int $id): ?array {
 
 /** Signed web IDs separate duplicate rows from inventory IDs in existing row actions. */
 function handle_duplicate_registration_route(mysqli $conn, string $path, string $method): void {
+    if ($method === 'POST' && $path === '/duplicate-serials') {
+        duplicate_serial_create($conn);
+        return;
+    }
+    if ($method === 'POST' && preg_match('#^/duplicate-serials/registrations/(\d+)/resend-confirmation$#', $path, $resendMatch)) {
+        duplicate_serial_send_confirmation($conn, (int) $resendMatch[1]);
+        return;
+    }
     if ($method === 'GET' && $path === '/duplicate-serials') {
         duplicate_serial_groups($conn);
         return;
@@ -112,6 +136,85 @@ function handle_duplicate_registration_route(mysqli $conn, string $path, string 
     json_out(row_to_serial(duplicate_registration_row($conn, $id)));
 }
 
+/** Record a manual registration before asking Melipayamak to send its confirmation. */
+function duplicate_serial_create(mysqli $conn): void {
+    if (!duplicate_registrations_available($conn)) json_error('Duplicate registration storage is unavailable', 503);
+    require_once __DIR__ . '/comms_store.php';
+    $body = body_json();
+    $serial = strtoupper(trim((string) ($body['serial'] ?? '')));
+    $serial = strtr($serial, ['۰'=>'0','۱'=>'1','۲'=>'2','۳'=>'3','۴'=>'4','۵'=>'5','۶'=>'6','۷'=>'7','۸'=>'8','۹'=>'9','٠'=>'0','١'=>'1','٢'=>'2','٣'=>'3','٤'=>'4','٥'=>'5','٦'=>'6','٧'=>'7','٨'=>'8','٩'=>'9']);
+    $phone = comms_normalize_phone((string) ($body['phone'] ?? ''));
+    $city = trim((string) ($body['city'] ?? ''));
+    $km = isset($body['km']) && $body['km'] !== '' ? filter_var($body['km'], FILTER_VALIDATE_INT) : null;
+    if ($serial === '' || !preg_match('/^09\d{9}$/', $phone) || $city === '' || $km === false || ($km !== null && $km < 0)) {
+        json_error('سریال، شماره موبایل، شهر و کیلومتر معتبر لازم است', 400);
+    }
+    $table = serials_table($conn);
+    $stmt = $conn->prepare("SELECT * FROM `$table` WHERE serial=? LIMIT 1");
+    $stmt->bind_param('s', $serial);
+    $stmt->execute();
+    $inventory = stmt_fetch_assoc($stmt);
+    $stmt->close();
+    if (!$inventory) json_error('سریال در موجودی یافت نشد', 404);
+    $serial = (string) $inventory['serial'];
+    $originalPhone = comms_normalize_phone((string) ($inventory['phone'] ?? ''));
+    if (!preg_match('/^09\d{9}$/', $originalPhone)) json_error('این سریال هنوز ثبت اولیه معتبر ندارد', 409);
+    if ($originalPhone === $phone) json_error('این شماره صاحب ثبت اولیه این سریال است', 409);
+    $isSeller = serial_is_seller($inventory);
+    if (!$isSeller && $km === null) json_error('کیلومتر برای این سریال لازم است', 400);
+    if ($isSeller) $km = null;
+    $stmt = $conn->prepare('SELECT id FROM sms_duplicate_serial_registrations WHERE serial=? AND phone=? LIMIT 1');
+    $stmt->bind_param('ss', $serial, $phone);
+    $stmt->execute();
+    $existing = stmt_fetch_assoc($stmt);
+    $stmt->close();
+    if ($existing) json_error('این شماره قبلاً برای این سریال ثبت شده است', 409);
+    $now = (int) round(microtime(true) * 1000);
+    $jalali = today_jalali_date();
+    $status = 'pending';
+    $stmt = $conn->prepare('INSERT INTO sms_duplicate_serial_registrations (serial, phone, original_phone, city, km, is_duplicate, registered_at_ms, completed_at_ms, date_jalali, confirmation_sms_status, created_by_admin) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, 1)');
+    $stmt->bind_param('ssssiiiss', $serial, $phone, $originalPhone, $city, $km, $now, $now, $jalali, $status);
+    try {
+        $stmt->execute();
+    } catch (mysqli_sql_exception $e) {
+        $stmt->close();
+        if ($e->getCode() === 1062) json_error('این شماره قبلاً برای این سریال ثبت شده است', 409);
+        throw $e;
+    }
+    $id = (int) $conn->insert_id;
+    $stmt->close();
+    duplicate_serial_send_confirmation($conn, $id);
+}
+
+function duplicate_serial_send_confirmation(mysqli $conn, int $id): void {
+    if (!duplicate_registrations_available($conn)) json_error('Registration storage unavailable', 503);
+    require_once __DIR__ . '/comms_store.php';
+    $row = duplicate_registration_row($conn, $id);
+    if (!$row) json_error('Registration not found', 404);
+    $stmt = $conn->prepare("UPDATE sms_duplicate_serial_registrations SET confirmation_sms_status='sending' WHERE id=? AND created_by_admin=1 AND confirmation_sms_status IN ('pending','failed')");
+    $stmt->bind_param('i', $id);
+    $stmt->execute();
+    $claimed = $stmt->affected_rows === 1;
+    $stmt->close();
+    if (!$claimed) json_error('پیام تأیید قبلاً ارسال شده یا در حال ارسال است', 409);
+    // Match the confirmation sent by the SMS.php city/km registration flow.
+    $messageId = serial_is_seller($row) ? 'seller_reply_valid' : 'client_reply_valid';
+    $message = crm_resolve_sms_template($conn, $messageId, []);
+    if ($message === '') $message = crm_build_registration_confirmation_message($conn, $row);
+    $result = crm_send_panel_sms((string) $row['phone'], $message);
+    $sent = $result === true;
+    $status = $sent ? 'sent' : 'failed';
+    $sentAt = $sent ? (int) round(microtime(true) * 1000) : null;
+    $stmt = $conn->prepare('UPDATE sms_duplicate_serial_registrations SET confirmation_sms_status=?, confirmation_sms_sent_at_ms=? WHERE id=?');
+    $stmt->bind_param('sii', $status, $sentAt, $id);
+    $stmt->execute();
+    $stmt->close();
+    comms_insert($conn, (string) $row['phone'], 'outgoing', $message, 'sms', $status);
+    $mapped = row_to_serial(duplicate_registration_row($conn, $id));
+    $mapped['confirmationSmsStatus'] = $status;
+    json_out(['registration' => $mapped, 'smsSent' => $sent, 'smsError' => $sent ? null : (is_string($result) ? $result : 'ارسال پیامک تأیید ناموفق بود')]);
+}
+
 /** Pagination counts serial groups, never individual registrations. */
 function duplicate_serial_groups(mysqli $conn): void {
     $page = max(1, (int) ($_GET['page'] ?? 1));
@@ -168,11 +271,21 @@ function duplicate_serial_group_rows(mysqli $conn): void {
     $result = $stmt->get_result();
     $items = [];
     $hasOriginal = false;
+    $smsStatuses = [];
+    $statusStmt = $conn->prepare('SELECT id, confirmation_sms_status, created_by_admin FROM sms_duplicate_serial_registrations WHERE serial=?');
+    $statusStmt->bind_param('s', $serial);
+    $statusStmt->execute();
+    $statusRows = $statusStmt->get_result();
+    while ($statusRow = $statusRows->fetch_assoc()) {
+        $smsStatuses[-(int) $statusRow['id']] = !empty($statusRow['created_by_admin']) ? (string) $statusRow['confirmation_sms_status'] : null;
+    }
+    $statusStmt->close();
     while ($row = $result->fetch_assoc()) {
         if ((int) $row['id'] > 0) $hasOriginal = true;
         $mapped = row_to_serial($row);
         $mapped['isOriginalRegistration'] = (int) $row['id'] > 0;
         $mapped['submittedAt'] = (int) $row['id'] < 0 ? (int) ($row['sync_updated_ms'] ?? 0) : null;
+        $mapped['confirmationSmsStatus'] = $smsStatuses[(int) $row['id']] ?? null;
         $items[] = $mapped;
     }
     $stmt->close();
