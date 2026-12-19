@@ -206,30 +206,57 @@ if ($path === '/stats/registrations-by-day' && $method === 'GET') {
         $to = $tmp;
     }
     $table = serials_table($conn);
-    $readSource = registration_read_source($conn, $table);
     $hasJalali = column_exists($conn, $table, 'date_jalali');
+    $hasDuplicates = duplicate_registrations_available($conn);
     $counts = [];
+
+    // Keep chart aggregates on physical tables. registration_read_source() is
+    // intended for detailed row reads and joins duplicate rows back to inventory;
+    // that join makes broad date aggregates needlessly expensive.
+    $addCounts = static function (string $sql, string $types, array $params, string $dayColumn) use ($conn, &$counts): void {
+        $stmt = $conn->prepare($sql);
+        if (!$stmt) {
+            crm_debug_mark('chart_query_prepare_failed', $conn->error);
+            return;
+        }
+        $stmt->bind_param($types, ...$params);
+        if (!$stmt->execute()) {
+            crm_debug_mark('chart_query_execute_failed', $stmt->error);
+            $stmt->close();
+            return;
+        }
+        $res = $stmt->get_result();
+        if ($res) {
+            while ($row = $res->fetch_assoc()) {
+                $day = (string) ($row[$dayColumn] ?? '');
+                if ($day !== '') {
+                    $counts[$day] = ($counts[$day] ?? 0) + (int) $row['c'];
+                }
+            }
+        }
+        $stmt->close();
+    };
 
     // 1) Rows that already have Jalali date_jalali
     if ($hasJalali) {
         $sql = "SELECT LEFT(date_jalali, 10) AS day, COUNT(*) AS c
-                FROM $readSource
+                FROM `$table`
                 WHERE " . is_registered_sql() . "
                   AND date_jalali IS NOT NULL AND date_jalali <> ''
                   AND date_jalali >= ? AND date_jalali <= ?
                 GROUP BY LEFT(date_jalali, 10)";
-        $stmt = $conn->prepare($sql);
-        if ($stmt) {
-            $stmt->bind_param('ss', $from, $to);
-            $stmt->execute();
-            $res = method_exists($stmt, 'get_result') ? $stmt->get_result() : null;
-            if ($res) {
-                while ($row = $res->fetch_assoc()) {
-                    $day = (string) $row['day'];
-                    $counts[$day] = ($counts[$day] ?? 0) + (int) $row['c'];
-                }
-            }
-            $stmt->close();
+        $addCounts($sql, 'ss', [$from, $to], 'day');
+        crm_debug_mark('chart_jalali_inventory_group_by', count($counts) . ' days');
+
+        if ($hasDuplicates) {
+            $duplicateSql = "SELECT LEFT(date_jalali, 10) AS day, COUNT(*) AS c
+                FROM sms_duplicate_serial_registrations
+                WHERE phone IS NOT NULL AND phone <> '' AND phone <> '0'
+                  AND date_jalali IS NOT NULL AND date_jalali <> ''
+                  AND date_jalali >= ? AND date_jalali <= ?
+                GROUP BY LEFT(date_jalali, 10)";
+            $addCounts($duplicateSql, 'ss', [$from, $to], 'day');
+            crm_debug_mark('chart_jalali_duplicates_group_by', count($counts) . ' days');
         }
         crm_debug_mark('chart_jalali_group_by', count($counts) . ' days');
     }
@@ -246,7 +273,7 @@ if ($path === '/stats/registrations-by-day' && $method === 'GET') {
             ? "AND (date_jalali IS NULL OR date_jalali = '')"
             : '';
         $sql = "SELECT DATE(`time`) AS gday, COUNT(*) AS c
-                FROM $readSource
+                FROM `$table`
                 WHERE " . is_registered_sql() . "
                   AND `time` IS NOT NULL
                   AND `time` >= ? AND `time` < DATE_ADD(?, INTERVAL 1 DAY)
@@ -255,22 +282,56 @@ if ($path === '/stats/registrations-by-day' && $method === 'GET') {
         $stmt = $conn->prepare($sql);
         if ($stmt) {
             $stmt->bind_param('ss', $gFromStr, $gToStr);
-            $stmt->execute();
-            $res = method_exists($stmt, 'get_result') ? $stmt->get_result() : null;
-            if ($res) {
-                while ($row = $res->fetch_assoc()) {
-                    $gday = (string) ($row['gday'] ?? '');
-                    $j = gregorian_value_to_jalali($gday);
-                    if ($j === null) {
-                        continue;
+            if ($stmt->execute()) {
+                $res = $stmt->get_result();
+                if ($res) {
+                    while ($row = $res->fetch_assoc()) {
+                        $gday = (string) ($row['gday'] ?? '');
+                        $j = gregorian_value_to_jalali($gday);
+                        if ($j === null || $j < $from || $j > $to) continue;
+                        $counts[$j] = ($counts[$j] ?? 0) + (int) $row['c'];
                     }
-                    if ($j < $from || $j > $to) {
-                        continue;
-                    }
-                    $counts[$j] = ($counts[$j] ?? 0) + (int) $row['c'];
                 }
+            } else {
+                crm_debug_mark('chart_legacy_inventory_failed', $stmt->error);
             }
             $stmt->close();
+        } else {
+            crm_debug_mark('chart_legacy_inventory_prepare_failed', $conn->error);
+        }
+        crm_debug_mark('chart_time_inventory_group_by', count($counts) . ' days total');
+
+        if ($hasDuplicates) {
+            // Duplicate rows store time as milliseconds. Range-filter that indexed
+            // integer directly instead of applying FROM_UNIXTIME() in the WHERE.
+            $duplicateSql = "SELECT DATE(FROM_UNIXTIME(registered_at_ms / 1000)) AS gday, COUNT(*) AS c
+                FROM sms_duplicate_serial_registrations
+                WHERE phone IS NOT NULL AND phone <> '' AND phone <> '0'
+                  AND registered_at_ms >= UNIX_TIMESTAMP(?) * 1000
+                  AND registered_at_ms < UNIX_TIMESTAMP(DATE_ADD(?, INTERVAL 1 DAY)) * 1000
+                  " . ($hasJalali ? "AND (date_jalali IS NULL OR date_jalali = '')" : '') . "
+                GROUP BY DATE(FROM_UNIXTIME(registered_at_ms / 1000))";
+            $stmt = $conn->prepare($duplicateSql);
+            if ($stmt) {
+                $stmt->bind_param('ss', $gFromStr, $gToStr);
+                if ($stmt->execute()) {
+                    $res = $stmt->get_result();
+                    if ($res) {
+                        while ($row = $res->fetch_assoc()) {
+                            $gday = (string) ($row['gday'] ?? '');
+                            $j = gregorian_value_to_jalali($gday);
+                            if ($j === null || $j < $from || $j > $to) continue;
+                            $counts[$j] = ($counts[$j] ?? 0) + (int) $row['c'];
+                        }
+                    }
+                } else {
+                    crm_debug_mark('chart_legacy_duplicates_failed', $stmt->error);
+                }
+                $stmt->close();
+            } else {
+                crm_debug_mark('chart_legacy_duplicates_prepare_failed', $conn->error);
+            }
+            crm_debug_mark('chart_time_duplicates_group_by', count($counts) . ' days total');
         }
         crm_debug_mark('chart_time_group_by', count($counts) . ' days total');
     }
@@ -485,7 +546,8 @@ if ($path === '/serials' && $method === 'GET') {
     // Broad registered lists sorted by date need idx_serials_reg_date: without it MySQL does ~50k row
     // lookups + filesort (~20s on this host), so fall back to the sync-stamp order until it exists.
     // Selective filters keep date order and the optimizer's own index choice.
-    $broadRegisteredList = $registeredParam === 'true' && $search === '' && $groupIds === [] && $provinceId === '';
+    $broadRegisteredList = $registeredParam === 'true' && $search === '' && $from === '' && $to === ''
+        && $categoryParams === [] && $groupIds === [] && $sourceParams === [] && $provinceId === '';
     $hasRegDateIndex = !$hasDuplicates && $broadRegisteredList && serial_table_has_index($conn, $table, 'idx_serials_reg_date');
     $sortByDate = !$hasDuplicates && $registeredParam === 'true' && (!$broadRegisteredList || $hasRegDateIndex);
     $order = serial_list_order_sql($conn, $table, $sortByDate);
@@ -538,9 +600,61 @@ if ($path === '/serials' && $method === 'GET') {
     };
 
     $searchMode = 'none';
+    $fastMergedRegisteredList = false;
+    $fastMergedTotal = 0;
     if ($search === '') {
         [$whereSql, $types, $params] = $applySearch(null);
-        $rawRows = $runList($whereSql, $types, $params);
+        if ($hasDuplicates && $broadRegisteredList && ($limit + $offset) <= 5000) {
+            // Fetch only the candidates needed for this page from each physical
+            // table, then merge them in PHP. This avoids sorting/materializing the
+            // full UNION ALL view for the dashboard's latest registrations.
+            $candidateLimit = $limit + $offset;
+            $fetchCandidates = static function (string $sql, int $fetchLimit) use ($conn, $serialTrace): array {
+                $stmt = $conn->prepare($sql);
+                if (!$stmt) {
+                    $serialTrace('fast_list_prepare_failed', ['error' => $conn->error, 'sql' => $sql]);
+                    json_error('DB prepare failed: ' . $conn->error, 500);
+                }
+                $stmt->bind_param('i', $fetchLimit);
+                if (!$stmt->execute()) {
+                    $error = $stmt->error;
+                    $stmt->close();
+                    $serialTrace('fast_list_execute_failed', ['error' => $error, 'sql' => $sql]);
+                    json_error('DB query failed: ' . $error, 500);
+                }
+                $result = $stmt->get_result();
+                $rows = [];
+                while ($row = $result->fetch_assoc()) $rows[] = $row;
+                $stmt->close();
+                return $rows;
+            };
+            $inventoryRows = $fetchCandidates("SELECT * FROM `$table` WHERE " . is_registered_sql() . " $order LIMIT ?", $candidateLimit);
+            $serialTrace('fast_list_inventory_loaded', ['rowCount' => count($inventoryRows)]);
+            $duplicateRows = $fetchCandidates('SELECT * FROM ' . registration_duplicate_rows_source($conn, $table) . ' WHERE ' . is_registered_sql() . " $order LIMIT ?", $candidateLimit);
+            $serialTrace('fast_list_duplicates_loaded', ['rowCount' => count($duplicateRows)]);
+            $rawRows = array_merge($inventoryRows, $duplicateRows);
+            $sortBySyncStamp = column_exists($conn, $table, 'sync_updated_ms');
+            $sortField = $sortBySyncStamp ? 'sync_updated_ms' : 'time';
+            usort($rawRows, static function (array $a, array $b) use ($sortField, $sortBySyncStamp): int {
+                $byDate = $sortBySyncStamp
+                    ? ((float) ($b[$sortField] ?? 0) <=> (float) ($a[$sortField] ?? 0))
+                    : strcmp((string) ($b[$sortField] ?? ''), (string) ($a[$sortField] ?? ''));
+                return $byDate !== 0 ? $byDate : ((int) ($b['id'] ?? 0) <=> (int) ($a['id'] ?? 0));
+            });
+            $rawRows = array_slice($rawRows, $offset, $limit);
+            $countSql = "SELECT (SELECT COUNT(*) FROM `$table` WHERE " . is_registered_sql() . ") + (SELECT COUNT(*) FROM sms_duplicate_serial_registrations WHERE phone IS NOT NULL AND phone <> '' AND phone <> '0') AS c";
+            $countRes = $conn->query($countSql);
+            if (!$countRes) {
+                $serialTrace('fast_count_failed', ['error' => $conn->error, 'sql' => $countSql]);
+                json_error('DB count failed: ' . $conn->error, 500);
+            }
+            $fastMergedTotal = (int) ($countRes->fetch_assoc()['c'] ?? 0);
+            $fastMergedRegisteredList = true;
+            $serialTrace('fast_list_merged', ['rowCount' => count($rawRows), 'total' => $fastMergedTotal]);
+            crm_debug_mark('serials_fast_merged_list', count($rawRows) . ' rows total=' . $fastMergedTotal);
+        } else {
+            $rawRows = $runList($whereSql, $types, $params);
+        }
     } else {
         $fastFilter = serial_search_filter($search, true);
         $rawRows = [];
@@ -578,7 +692,10 @@ if ($path === '/serials' && $method === 'GET') {
     crm_debug_mark('serials_list_query', count($rawRows) . ' rows page=' . $page . ' search=' . $searchMode);
 
     $pageNotFull = count($rawRows) < $limit && ($rawRows !== [] || $page === 1);
-    if ($pageNotFull) {
+    if ($fastMergedRegisteredList) {
+        $total = $fastMergedTotal;
+        crm_debug_mark('serials_count_direct', 'total=' . $total);
+    } elseif ($pageNotFull) {
         $total = $offset + count($rawRows);
         crm_debug_mark('serials_count_skipped', 'total=' . $total . ' (page not full)');
     } elseif (
