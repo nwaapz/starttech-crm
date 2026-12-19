@@ -296,6 +296,12 @@ if ($path === '/stats/registrations-by-day' && $method === 'GET') {
 }
 
 if ($path === '/serials' && $method === 'GET') {
+    $serialTraceId = bin2hex(random_bytes(5));
+    $serialTraceStart = microtime(true);
+    $serialTrace = static function (string $stage, array $details = []) use ($serialTraceId, $serialTraceStart): void {
+        $safe = ['trace' => $serialTraceId, 'stage' => $stage, 'elapsedMs' => round((microtime(true) - $serialTraceStart) * 1000, 2)] + $details;
+        error_log('[CRM serials] ' . json_encode($safe, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+    };
     $table = serials_table($conn);
     $readSource = registration_read_source($conn, $table);
     $hasDuplicates = duplicate_registrations_available($conn);
@@ -462,6 +468,19 @@ if ($path === '/serials' && $method === 'GET') {
             $params[] = $p;
         }
     }
+    $serialTrace('filters_built', [
+        'table' => $table,
+        'duplicatesEnabled' => $hasDuplicates,
+        'registered' => $registeredParam,
+        'hasSearch' => $search !== '',
+        'hasDateFilter' => $from !== '' || $to !== '',
+        'categoryFilterCount' => count($categoryParams),
+        'groupFilterCount' => count($groupIds),
+        'sourceFilterCount' => count($sourceParams),
+        'hasLocationFilter' => $provinceId !== '',
+        'page' => $page,
+        'limit' => $limit,
+    ]);
 
     // Broad registered lists sorted by date need idx_serials_reg_date: without it MySQL does ~50k row
     // lookups + filesort (~20s on this host), so fall back to the sync-stamp order until it exists.
@@ -490,15 +509,22 @@ if ($path === '/serials' && $method === 'GET') {
         }
         return [implode(' AND ', $w), $t, $p];
     };
-    $runList = static function (string $whereSql, string $types, array $params) use ($conn, $table, $readSource, $order, $limit, $offset, $indexHint): array {
-        $stmt = $conn->prepare("SELECT * FROM $readSource $indexHint WHERE $whereSql $order LIMIT ? OFFSET ?");
+    $runList = static function (string $whereSql, string $types, array $params) use ($conn, $table, $readSource, $order, $limit, $offset, $indexHint, $serialTrace): array {
+        $sql = "SELECT * FROM $readSource $indexHint WHERE $whereSql $order LIMIT ? OFFSET ?";
+        $stmt = $conn->prepare($sql);
         if (!$stmt) {
+            $serialTrace('list_prepare_failed', ['error' => $conn->error, 'sql' => $sql]);
             json_error('DB prepare failed: ' . $conn->error, 500);
         }
         $types2 = $types . 'ii';
         $params2 = array_merge($params, [$limit, $offset]);
         $stmt->bind_param($types2, ...$params2);
-        $stmt->execute();
+        if (!$stmt->execute()) {
+            $error = $stmt->error;
+            $stmt->close();
+            $serialTrace('list_execute_failed', ['error' => $error, 'sql' => $sql]);
+            json_error('DB query failed: ' . $error, 500);
+        }
         $res = $stmt->get_result();
         $rows = [];
         while ($row = $res->fetch_assoc()) {
@@ -546,6 +572,7 @@ if ($path === '/serials' && $method === 'GET') {
             crm_debug_mark('serials_search_substring', count($rawRows) . ' rows');
         }
     }
+    $serialTrace('list_loaded', ['rowCount' => count($rawRows), 'searchMode' => $searchMode]);
     require_once __DIR__ . '/settings_store.php';
     $smsProcessing = crm_settings_get_or_default($conn, 'sms_processing', crm_default_sms_processing());
     crm_debug_mark('serials_list_query', count($rawRows) . ' rows page=' . $page . ' search=' . $searchMode);
@@ -572,15 +599,30 @@ if ($path === '/serials' && $method === 'GET') {
         $countSql = "SELECT COUNT(*) AS c FROM $readSource WHERE $whereSql";
         if ($types !== '') {
             $countStmt = $conn->prepare($countSql);
+            if (!$countStmt) {
+                $serialTrace('count_prepare_failed', ['error' => $conn->error, 'sql' => $countSql]);
+                json_error('DB count prepare failed: ' . $conn->error, 500);
+            }
             $countStmt->bind_param($types, ...$params);
-            $countStmt->execute();
+            if (!$countStmt->execute()) {
+                $error = $countStmt->error;
+                $countStmt->close();
+                $serialTrace('count_execute_failed', ['error' => $error, 'sql' => $countSql]);
+                json_error('DB count failed: ' . $error, 500);
+            }
             $total = (int) ($countStmt->get_result()->fetch_assoc()['c'] ?? 0);
             $countStmt->close();
         } else {
-            $total = (int) ($conn->query($countSql)->fetch_assoc()['c'] ?? 0);
+            $countRes = $conn->query($countSql);
+            if (!$countRes) {
+                $serialTrace('count_query_failed', ['error' => $conn->error, 'sql' => $countSql]);
+                json_error('DB count failed: ' . $conn->error, 500);
+            }
+            $total = (int) ($countRes->fetch_assoc()['c'] ?? 0);
         }
         crm_debug_mark('serials_count_sql', 'total=' . $total);
     }
+    $serialTrace('count_loaded', ['total' => $total]);
 
     $phones = [];
     $excludeSerialByPhone = [];
@@ -606,6 +648,7 @@ if ($path === '/serials' && $method === 'GET') {
         $items[] = row_to_serial($row, $smsProcessing, $known);
     }
     crm_debug_mark('serials_row_map', count($items) . ' items');
+    $serialTrace('response_ready', ['rowCount' => count($items), 'total' => $total]);
     json_out(['items' => $items, 'total' => $total, 'page' => $page, 'limit' => $limit]);
 }
 
