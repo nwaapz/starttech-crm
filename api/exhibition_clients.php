@@ -44,6 +44,15 @@ function exhibition_event_row(array $row): array {
     return ['id' => (int)$row['id'], 'name' => (string)$row['name'], 'location' => (string)($row['location'] ?? ''), 'startsOn' => $row['starts_on'] ?? null, 'endsOn' => $row['ends_on'] ?? null, 'enabled' => (bool)$row['enabled']];
 }
 
+function exhibition_sms_phone(string $phone): string {
+    $phone = strtr($phone, array_combine(preg_split('//u', '۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', -1, PREG_SPLIT_NO_EMPTY), str_split('01234567890123456789')));
+    $phone = preg_replace('/[^0-9]/', '', $phone);
+    if (strpos($phone, '0098') === 0) $phone = '0' . substr($phone, 4);
+    elseif (strpos($phone, '98') === 0) $phone = '0' . substr($phone, 2);
+    elseif (strlen($phone) === 10 && $phone[0] === '9') $phone = '0' . $phone;
+    return preg_match('/^09[0-9]{9}$/', $phone) ? $phone : '';
+}
+
 function crm_handle_exhibition_client_public(mysqli $conn, string $method, string $path): bool
 {
     if ($path === '/exhibition-events' && $method === 'GET') {
@@ -124,6 +133,47 @@ function crm_handle_exhibition_clients_admin(mysqli $conn, string $method, strin
     }
     if (strpos($path, '/exhibition-clients') !== 0) return false;
     exhibition_clients_ensure_table($conn);
+    if ($path === '/exhibition-clients/sms' && $method === 'POST') {
+        $body = body_json();
+        $id = (int)($body['clientId'] ?? 0);
+        $message = trim((string)($body['message'] ?? ''));
+        $requestId = (string)($body['requestId'] ?? '');
+        if ($id < 1 || $message === '' || !preg_match('//u', $message) || preg_match_all('/./us', $message) > 1000
+            || !preg_match('/^[a-f0-9-]{36}$/i', $requestId)) json_error('Invalid SMS request', 400);
+        $stmt = $conn->prepare('SELECT phone FROM exhibition_clients WHERE id=?');
+        $stmt->bind_param('i', $id); $stmt->execute();
+        $client = stmt_fetch_assoc($stmt); $stmt->close();
+        if (!$client) json_error('Client record not found', 404);
+        $phone = exhibition_sms_phone((string)$client['phone']);
+        if ($phone === '' || $phone !== (string)($body['phone'] ?? '')) json_error('Recipient phone is invalid or has changed; review recipients again', 400);
+        $conn->query("CREATE TABLE IF NOT EXISTS exhibition_sms_sends (
+            id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+            request_id VARCHAR(36) NOT NULL, phone VARCHAR(16) NOT NULL,
+            client_id BIGINT UNSIGNED NOT NULL, message TEXT NOT NULL,
+            status VARCHAR(16) NOT NULL DEFAULT 'pending',
+            created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE KEY uq_exhibition_sms_request (request_id, phone)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+        // Claim before contacting the provider: retries must never send a second SMS.
+        $stmt = $conn->prepare('INSERT IGNORE INTO exhibition_sms_sends (request_id,phone,client_id,message) VALUES (?,?,?,?)');
+        $stmt->bind_param('ssis', $requestId, $phone, $id, $message);
+        if (!$stmt->execute()) json_error('Could not record SMS request', 500);
+        $claimed = $stmt->affected_rows === 1; $stmt->close();
+        if (!$claimed) {
+            $stmt = $conn->prepare('SELECT status,message FROM exhibition_sms_sends WHERE request_id=? AND phone=?');
+            $stmt->bind_param('ss', $requestId, $phone); $stmt->execute();
+            $previous = stmt_fetch_assoc($stmt); $stmt->close();
+            if (!$previous || $previous['message'] !== $message) json_error('SMS request conflicts with an earlier message', 409);
+            json_out(['status' => $previous['status']]);
+        }
+        $result = crm_send_panel_sms($phone, $message);
+        $status = $result === true ? 'sent' : 'failed';
+        $stmt = $conn->prepare('UPDATE exhibition_sms_sends SET status=? WHERE request_id=? AND phone=?');
+        $stmt->bind_param('sss', $status, $requestId, $phone);
+        if (!$stmt->execute()) json_error('SMS result could not be saved; do not resend', 500);
+        $stmt->close();
+        json_out(['status' => $status]);
+    }
     if (preg_match('#^/exhibition-clients/(\d+)$#', $path, $match) && $method === 'DELETE') {
         $id = (int) $match[1];
         if ($id < 1) json_error('Invalid client record', 400);
