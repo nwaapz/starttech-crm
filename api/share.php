@@ -38,7 +38,9 @@ $extension = strtolower(pathinfo($previewPath, PATHINFO_EXTENSION));
 $mime = $extension === 'webp' ? 'image/webp' : ($extension === 'png' ? 'image/png' : 'image/jpeg');
 $width = (int) $row['preview_width'];
 $height = (int) $row['preview_height'];
-$escape = static fn(string $value): string => htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+$escape = static function (string $value): string {
+    return htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+};
 
 header('Content-Type: text/html; charset=UTF-8');
 header('Cache-Control: public, max-age=300');
@@ -78,7 +80,7 @@ header('X-Robots-Tag: index, follow');
     <img src="<?= $escape($imageUrl) ?>" alt="<?= $escape($title)">
     <div class="content">
       <h1><?= $escape($title) ?></h1>
-      <?php if ($description !== ''): ?><p><?= nl2br($escape($description)) ?></p><?php endif; ?>
+      <?php if ($description !== ''): ?><p><?php echo nl2br($escape($description)); ?></p><?php endif; ?>
       <a href="<?= $escape(share_links_public_base() . '/crm/') ?>">بازگشت به وب‌سایت</a>
     </div>
   </article></main>
