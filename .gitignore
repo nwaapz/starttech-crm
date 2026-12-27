@@ -4,3 +4,12 @@ storage/
 get_verif.php
 error_log
 *.log
+
+# Windows WhatsApp client runtime data
+whatsapp_sender/.venv/
+whatsapp_sender/selectors.json
+whatsapp_sender/contacts.db
+whatsapp_sender/chrome-profile/
+whatsapp_sender/__pycache__/
+whatsapp_sender/tests/__pycache__/
+output/pdf/گزارش-ارسال-پیامک.pdf

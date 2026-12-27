@@ -44,3 +44,16 @@ git push -u origin main
 ## Verify
 
 - `https://startechgroup.ir/crm/api/ping` → `CRM OK`
+
+## WhatsApp desktop client
+
+Run the idempotent CRM migration before using the desktop client:
+
+```powershell
+php install/whatsapp_phone_migration.php
+```
+
+Configure a long random token on the server as `CRM_WHATSAPP_API_TOKEN`, or put
+it in the server-only file `config/whatsapp_api_token`. The client endpoint is
+`https://startechgroup.ir/crm/whatsapp_api.php` by default. Then follow
+`whatsapp_sender/README.md` to create the Windows virtual environment.
