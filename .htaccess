@@ -15,8 +15,10 @@ RewriteCond %{REQUEST_FILENAME} !-f
 RewriteRule ^api/(.*)$ api/index.php [QSA,L]
 
 # Public WhatsApp share-link pages
-RewriteRule ^share/(.+)$ share.php [QSA,L]
-RewriteRule ^share-links-admin\.php$ - [L]
+RewriteRule ^share/(.+)$ api/share.php [QSA,L]
+
+# Share-link administrator
+RewriteRule ^share-links-admin\.php$ api/share_links_admin.php [QSA,L]
 
 # Vue SPA
 RewriteRule ^index\.html$ - [L]
