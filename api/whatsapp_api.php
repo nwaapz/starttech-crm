@@ -1,11 +1,5 @@
 <?php
-/**
- * Read-only API for the Windows CRM WhatsApp client.
- *
- * Authentication is deliberately separate from CRM browser sessions. Configure
- * CRM_WHATSAPP_API_TOKEN (or CRM_WHATSAPP_API_TOKEN_FILE) on the server; never
- * commit the token to this repository.
- */
+/** Read-only WhatsApp recipient API using the CRM's actual serial-card tables. */
 declare(strict_types=1);
 
 require_once __DIR__ . '/whatsapp_auth.php';
@@ -13,7 +7,6 @@ require_once __DIR__ . '/whatsapp_auth.php';
 if (($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'GET') {
     json_error('Only GET is allowed', 405);
 }
-
 whatsapp_require_token();
 
 $action = trim((string) ($_GET['action'] ?? ''));
@@ -22,50 +15,52 @@ if (!in_array($action, ['groups', 'recipients'], true)) {
 }
 
 $conn = payamesh_mysqli();
-if (!table_exists($conn, 'products')) {
-    json_error('CRM products table was not found', 500);
+if (!table_exists($conn, 'serial_groups')) {
+    json_error('CRM serial_groups table was not found', 500);
 }
-if (!column_exists($conn, 'products', 'phone_number')) {
-    json_error('products.phone_number is missing; run install/whatsapp_phone_migration.php', 500);
+$table = serials_table($conn);
+foreach (['id', 'serial', 'phone', 'lan_group_id'] as $required) {
+    if (!column_exists($conn, $table, $required)) {
+        json_error("$table.$required is missing", 500);
+    }
 }
-if (!column_exists($conn, 'products', 'serial') || !column_exists($conn, 'products', 'time')) {
-    json_error('products.serial and products.time are required', 500);
-}
-$description = column_exists($conn, 'products', 'description') ? '`description`' : "''";
 
 if ($action === 'groups') {
     $result = $conn->query(
-        "SELECT `time`, COUNT(*) AS total, MIN($description) AS description
-         FROM `products`
-         GROUP BY `time`
-         ORDER BY `time` DESC"
+        "SELECT g.id, g.created_at, g.description,
+                (SELECT COUNT(*) FROM `$table` s WHERE s.lan_group_id = g.id) AS total
+         FROM serial_groups g ORDER BY g.created_at DESC, g.id DESC"
     );
     if (!$result) {
         json_error('Could not load CRM groups', 500);
     }
     $groups = [];
     while ($row = $result->fetch_assoc()) {
+        $createdMs = (int) ($row['created_at'] ?? 0);
         $groups[] = [
-            'time' => (string) ($row['time'] ?? ''),
-            'total' => (int) ($row['total'] ?? 0),
+            'id' => (int) $row['id'],
+            'time' => $createdMs > 0 ? gmdate('Y-m-d H:i:s', (int) floor($createdMs / 1000)) . ' UTC' : '',
+            'total' => (int) $row['total'],
             'description' => (string) ($row['description'] ?? ''),
         ];
     }
     json_out(['groups' => $groups]);
 }
 
-$groupTime = trim((string) ($_GET['time'] ?? ''));
-if ($groupTime === '') {
-    json_error('time is required', 400);
+$rawGroupId = (string) ($_GET['group_id'] ?? '');
+if ($rawGroupId === '' || !ctype_digit($rawGroupId) || (int) $rawGroupId < 1) {
+    json_error('group_id must be a positive integer', 400);
 }
+$groupId = (int) $rawGroupId;
 $stmt = $conn->prepare(
-    "SELECT `serial`, `phone_number`, $description AS `description`
-     FROM `products` WHERE `time` = ? ORDER BY `serial`"
+    "SELECT s.serial, s.phone AS phone_number, g.description
+     FROM `$table` s JOIN serial_groups g ON g.id = s.lan_group_id
+     WHERE g.id = ? ORDER BY s.serial"
 );
 if (!$stmt) {
     json_error('Could not prepare recipient query', 500);
 }
-$stmt->bind_param('s', $groupTime);
+$stmt->bind_param('i', $groupId);
 if (!$stmt->execute()) {
     $stmt->close();
     json_error('Could not load CRM recipients', 500);

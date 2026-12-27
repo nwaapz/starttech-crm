@@ -13,7 +13,13 @@ whatsapp_require_token();
 
 require_once __DIR__ . '/whatsapp_schema.php';
 try {
-    $changes = whatsapp_ensure_products_schema(payamesh_mysqli());
+    $conn = payamesh_mysqli();
+    if (table_exists($conn, 'serial_groups') && table_exists($conn, 'old_serials')
+        && column_exists($conn, 'old_serials', 'lan_group_id')
+        && column_exists($conn, 'old_serials', 'phone')) {
+        json_out(['ok' => true, 'changes' => [], 'message' => 'CRM serial cards already use old_serials.phone; no migration is needed.']);
+    }
+    $changes = whatsapp_ensure_products_schema($conn);
 } catch (Throwable $e) {
     error_log('[whatsapp migration] ' . $e->getMessage());
     // The endpoint is already Bearer authenticated. Return the database error
