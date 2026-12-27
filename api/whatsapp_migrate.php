@@ -16,6 +16,12 @@ try {
     $changes = whatsapp_ensure_products_schema(payamesh_mysqli());
 } catch (Throwable $e) {
     error_log('[whatsapp migration] ' . $e->getMessage());
-    json_error('WhatsApp migration failed. Check the server error log and database ALTER permission.', 500);
+    // The endpoint is already Bearer authenticated. Return the database error
+    // so an administrator without shell access can diagnose missing privileges
+    // or an unexpected schema without reading the server log.
+    json_out([
+        'error' => 'WhatsApp migration failed',
+        'detail' => substr($e->getMessage(), 0, 300),
+    ], 500);
 }
 json_out(['ok' => true, 'changes' => $changes]);
