@@ -101,20 +101,6 @@ function share_links_unique_slug(mysqli $conn, string $slug, ?int $excludeId = n
             $stmt->bind_param('si', $candidate, $excludeId);
         }
 
-        function share_links_slug_exists(mysqli $conn, string $slug, ?int $excludeId = null): bool
-        {
-            if ($excludeId === null) {
-                $stmt = $conn->prepare('SELECT id FROM crm_share_links WHERE slug=? LIMIT 1');
-                $stmt->bind_param('s', $slug);
-            } else {
-                $stmt = $conn->prepare('SELECT id FROM crm_share_links WHERE slug=? AND id<>? LIMIT 1');
-                $stmt->bind_param('si', $slug, $excludeId);
-            }
-            $stmt->execute();
-            $row = stmt_fetch_assoc($stmt);
-            $stmt->close();
-            return $row !== null;
-        }
         $stmt->execute();
         $row = stmt_fetch_assoc($stmt);
         $stmt->close();
@@ -124,6 +110,21 @@ function share_links_unique_slug(mysqli $conn, string $slug, ?int $excludeId = n
         $candidate = substr($base, 0, 155) . '-' . $n;
         $n++;
     }
+}
+
+function share_links_slug_exists(mysqli $conn, string $slug, ?int $excludeId = null): bool
+{
+    if ($excludeId === null) {
+        $stmt = $conn->prepare('SELECT id FROM crm_share_links WHERE slug=? LIMIT 1');
+        $stmt->bind_param('s', $slug);
+    } else {
+        $stmt = $conn->prepare('SELECT id FROM crm_share_links WHERE slug=? AND id<>? LIMIT 1');
+        $stmt->bind_param('si', $slug, $excludeId);
+    }
+    $stmt->execute();
+    $row = stmt_fetch_assoc($stmt);
+    $stmt->close();
+    return $row !== null;
 }
 
 function share_links_validate_and_store(array $file): array
