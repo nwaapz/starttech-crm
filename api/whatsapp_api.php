@@ -8,6 +8,8 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'GET') {
     json_error('Only GET is allowed', 405);
 }
 whatsapp_require_token();
+// Reuse the dashboard's card formatting and legacy IDs without running its schema setup.
+require_once __DIR__ . '/serials_write.php';
 
 $action = trim((string) ($_GET['action'] ?? ''));
 if (!in_array($action, ['groups', 'recipients'], true)) {
@@ -25,23 +27,53 @@ foreach (['id', 'serial', 'phone', 'lan_group_id'] as $required) {
     }
 }
 
+$phoneFilter = "s.phone IS NOT NULL AND s.phone REGEXP '[1-9]'";
+$category = column_exists($conn, $table, 'category') ? 's.category' : "'end_user_client'";
 if ($action === 'groups') {
-    $result = $conn->query(
-        "SELECT g.id, g.created_at, g.description,
-                (SELECT COUNT(*) FROM `$table` s WHERE s.lan_group_id = g.id
-                 AND s.phone IS NOT NULL AND s.phone REGEXP '[1-9]') AS total
-         FROM serial_groups g ORDER BY g.created_at DESC, g.id DESC"
-    );
+    $result = $conn->query('SELECT * FROM serial_groups ORDER BY created_at DESC, id DESC');
     if (!$result) {
         json_error('Could not load CRM groups', 500);
     }
+    $cards = iterator_to_array($result, false);
+    // Keep the dashboard's inventory counts separate from WhatsApp's phone filter.
+    $cacheKey = 'wa_card_counts_' . $table . '_' . md5(json_encode(array_column($cards, 'id')));
+    $counts = crm_cache_get($cacheKey, 120);
+    if ($counts === null) {
+        $result = $conn->query(
+            "SELECT g.id AS gid, CASE WHEN g.id IS NULL THEN $category ELSE '' END AS legacy_category,
+                    COUNT(*) AS total, SUM(CASE WHEN $phoneFilter THEN 1 ELSE 0 END) AS used
+             FROM `$table` s LEFT JOIN serial_groups g ON g.id = s.lan_group_id
+             GROUP BY g.id, legacy_category"
+        );
+        if (!$result) {
+            json_error('Could not count registered phones', 500);
+        }
+        $counts = iterator_to_array($result, false);
+        crm_cache_set($cacheKey, $counts);
+    }
+    $byId = [];
+    $legacy = [];
+    foreach ($counts as $row) {
+        if ($row['gid'] !== null) {
+            $byId[(int) $row['gid']] = $row;
+        } elseif (in_array($row['legacy_category'], ['end_user_client', 'seller_to_end_user'], true)) {
+            $legacy[] = ['category' => $row['legacy_category']] + $row;
+        }
+    }
+    $items = [];
+    foreach ($cards as $card) {
+        $count = $byId[(int) $card['id']] ?? [];
+        $items[] = sw_group_to_api($card, (int) ($count['total'] ?? 0), (int) ($count['used'] ?? 0));
+    }
+    sw_append_legacy_inventory_cards($conn, $table, $items, $legacy);
     $groups = [];
-    while ($row = $result->fetch_assoc()) {
-        $createdMs = (int) ($row['created_at'] ?? 0);
+    foreach ($items as $row) {
+        $createdMs = $row['createdAt'];
         $groups[] = [
             'id' => (int) $row['id'],
+            'rangeLabel' => $row['rangeLabel'],
             'time' => $createdMs > 0 ? gmdate('Y-m-d H:i:s', (int) floor($createdMs / 1000)) . ' UTC' : '',
-            'total' => (int) $row['total'],
+            'total' => $row['used'],
             'description' => (string) ($row['description'] ?? ''),
         ];
     }
@@ -61,16 +93,30 @@ if (!ctype_digit($rawAfter) || !ctype_digit($rawLimit) || (int) $rawLimit < 1 ||
 $afterId = (int) $rawAfter;
 $limit = (int) $rawLimit;
 $fetchLimit = $limit + 1;
+$legacyCategory = sw_legacy_category_for_group_id($groupId);
+if ($legacyCategory !== null) {
+    $source = "`$table` s";
+    $membership = sw_ungrouped_sql($table) . " AND $category = ?";
+    $description = "''";
+} else {
+    $source = "`$table` s JOIN serial_groups g ON g.id = s.lan_group_id";
+    $membership = 'g.id = ?';
+    $description = 'g.description';
+}
 $stmt = $conn->prepare(
-    "SELECT s.id, s.serial, s.phone AS phone_number, g.description
-     FROM `$table` s JOIN serial_groups g ON g.id = s.lan_group_id
-     WHERE g.id = ? AND s.id > ? AND s.phone IS NOT NULL AND s.phone REGEXP '[1-9]'
+    "SELECT s.id, s.serial, s.phone AS phone_number, $description AS description
+     FROM $source
+     WHERE $membership AND s.id > ? AND $phoneFilter
      ORDER BY s.id LIMIT ?"
 );
 if (!$stmt) {
     json_error('Could not prepare recipient query', 500);
 }
-$stmt->bind_param('iii', $groupId, $afterId, $fetchLimit);
+if ($legacyCategory !== null) {
+    $stmt->bind_param('sii', $legacyCategory, $afterId, $fetchLimit);
+} else {
+    $stmt->bind_param('iii', $groupId, $afterId, $fetchLimit);
+}
 if (!$stmt->execute()) {
     $stmt->close();
     json_error('Could not load CRM recipients', 500);
