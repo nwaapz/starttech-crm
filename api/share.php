@@ -51,22 +51,22 @@ header('X-Robots-Tag: index, follow');
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title><?= $escape($title) ?></title>
-  <meta name="description" content="<?= $escape($description) ?>">
+  <title><?php echo $escape($title); ?></title>
+  <meta name="description" content="<?php echo $escape($description); ?>">
   <meta property="og:type" content="website">
-  <meta property="og:title" content="<?= $escape($title) ?>">
-  <meta property="og:description" content="<?= $escape($description) ?>">
-  <meta property="og:image" content="<?= $escape($imageUrl) ?>">
-  <meta property="og:image:secure_url" content="<?= $escape($imageUrl) ?>">
-  <meta property="og:image:type" content="<?= $escape($mime) ?>">
-  <meta property="og:image:width" content="<?= $width ?>">
-  <meta property="og:image:height" content="<?= $height ?>">
-  <meta property="og:url" content="<?= $escape($pageUrl) ?>">
+  <meta property="og:title" content="<?php echo $escape($title); ?>">
+  <meta property="og:description" content="<?php echo $escape($description); ?>">
+  <meta property="og:image" content="<?php echo $escape($imageUrl); ?>">
+  <meta property="og:image:secure_url" content="<?php echo $escape($imageUrl); ?>">
+  <meta property="og:image:type" content="<?php echo $escape($mime); ?>">
+  <meta property="og:image:width" content="<?php echo $width; ?>">
+  <meta property="og:image:height" content="<?php echo $height; ?>">
+  <meta property="og:url" content="<?php echo $escape($pageUrl); ?>">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="<?= $escape($title) ?>">
-  <meta name="twitter:description" content="<?= $escape($description) ?>">
-  <meta name="twitter:image" content="<?= $escape($imageUrl) ?>">
-  <link rel="canonical" href="<?= $escape($pageUrl) ?>">
+  <meta name="twitter:title" content="<?php echo $escape($title); ?>">
+  <meta name="twitter:description" content="<?php echo $escape($description); ?>">
+  <meta name="twitter:image" content="<?php echo $escape($imageUrl); ?>">
+  <link rel="canonical" href="<?php echo $escape($pageUrl); ?>">
   <style>
     *{box-sizing:border-box}body{margin:0;font-family:Tahoma,Arial,sans-serif;background:#f5f7fb;color:#172033}
     main{max-width:900px;margin:24px auto;padding:0 16px}article{background:#fff;border-radius:18px;overflow:hidden;box-shadow:0 12px 35px rgba(27,40,72,.12)}
@@ -77,11 +77,11 @@ header('X-Robots-Tag: index, follow');
 </head>
 <body>
   <main><article>
-    <img src="<?= $escape($imageUrl) ?>" alt="<?= $escape($title)">
+    <img src="<?php echo $escape($imageUrl); ?>" alt="<?php echo $escape($title); ?>">
     <div class="content">
-      <h1><?= $escape($title) ?></h1>
+      <h1><?php echo $escape($title); ?></h1>
       <?php if ($description !== ''): ?><p><?php echo nl2br($escape($description)); ?></p><?php endif; ?>
-      <a href="<?= $escape(share_links_public_base() . '/crm/') ?>">بازگشت به وب‌سایت</a>
+      <a href="<?php echo $escape(share_links_public_base() . '/crm/'); ?>">بازگشت به وب‌سایت</a>
     </div>
   </article></main>
 </body>
