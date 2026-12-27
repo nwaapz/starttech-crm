@@ -1051,6 +1051,9 @@ crm_handle_bot_channel_routes($conn, $method, $path);
 require_once __DIR__ . '/photo_routes.php';
 crm_handle_photo_routes($conn, $method, $path);
 
+require_once __DIR__ . '/share_links_routes.php';
+crm_handle_share_links_routes($conn, $method, $path, $user);
+
 require_once __DIR__ . '/lottery_routes.php';
 crm_handle_lottery_routes($conn, $method, $path);
 

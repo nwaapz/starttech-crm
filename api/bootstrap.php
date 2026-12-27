@@ -414,6 +414,7 @@ function ensure_remote_schema(mysqli $conn): void {
         'bots_store.php' => 'bots_ensure_schema',
         'photo_verification.php' => 'photo_ensure_schema',
         'lottery_store.php' => 'lottery_ensure_schema',
+        'share_links_store.php' => 'share_links_ensure_schema',
     ];
     foreach ($optional as $file => $fn) {
         $path = __DIR__ . '/' . $file;
