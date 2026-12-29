@@ -4,3 +4,4 @@ deployment:
     - /bin/mkdir -p /home3/startech/public_html/crm
     - /bin/rm -rf /home3/startech/public_html/crm/assets
     - /bin/cp -R index.html .htaccess assets api cron install exhibition /home3/startech/public_html/crm/
+    - /bin/sh deploy-sms-helper.sh /home3/startech/public_html
