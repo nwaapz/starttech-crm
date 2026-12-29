@@ -1044,7 +1044,15 @@ function serial_missing_fields(array $row, ?string $knownCity = null): array {
 }
 
 function serial_is_seller(array $row): bool {
-    return trim((string) ($row['category'] ?? '')) === 'seller_to_end_user';
+    if (trim((string) ($row['category'] ?? '')) === 'seller_to_end_user') {
+        return true;
+    }
+    $serial = strtoupper(trim((string) ($row['serial'] ?? '')));
+    if (!preg_match('/^S(\d+)$/', $serial, $m)) {
+        return false;
+    }
+    $number = (int) $m[1];
+    return $number >= 433000 && $number <= 450000;
 }
 
 function serial_known_city_for_phone(mysqli $conn, string $phone, ?string $excludeSerial = null): ?string {

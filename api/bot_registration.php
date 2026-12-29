@@ -94,7 +94,7 @@ function bot_register_serial(mysqli $conn, string $phone, string $serial, string
     }
 
     $dbSerial = (string) $row['serial'];
-    $isSeller = (trim((string) ($row['category'] ?? '')) === 'seller_to_end_user');
+    $isSeller = serial_is_seller($row);
     $knownCity = serial_known_city_for_phone($conn, $phone, $dbSerial);
     $nowDate = date('Y-m-d');
     $syncMs = (int) round(microtime(true) * 1000);
@@ -223,7 +223,7 @@ function bot_apply_city_only(mysqli $conn, string $phone, string $city, string $
         return bot_reg_result($msg);
     }
     $serial = (string) $row['serial'];
-    $isSeller = (trim((string) ($row['category'] ?? '')) === 'seller_to_end_user');
+    $isSeller = serial_is_seller($row);
     $syncMs = (int) round(microtime(true) * 1000);
     $stmt = $conn->prepare(
         column_exists($conn, $table, 'sync_updated_ms')
@@ -282,7 +282,7 @@ function bot_apply_city_km(mysqli $conn, string $phone, string $city, int $km, s
         return bot_reg_result($msg);
     }
     $serial = (string) $row['serial'];
-    $isSeller = (trim((string) ($row['category'] ?? '')) === 'seller_to_end_user');
+    $isSeller = serial_is_seller($row);
     $syncMs = (int) round(microtime(true) * 1000);
     if ($isSeller) {
         return bot_apply_city_only($conn, $phone, $city, $channel);
