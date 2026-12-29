@@ -54,7 +54,7 @@ $stats = [
     'mcode_total' => 0,
     'mcode_inserted' => 0,
     'mcode_updated' => 0,
-    's440_flagged' => 0,
+    's433_flagged' => 0,
     'm_prefix_flagged' => 0,
     'new_merged' => 0,
 ];
@@ -205,31 +205,31 @@ if ($mcheck && $mcheck->num_rows > 0) {
     say('Mcode table missing — skip M import');
 }
 
-// S440–S450
-say('S440000–S450000…');
+// S433–S450
+say('S433000–S450000…');
 $cntRes = $conn->query(
     "SELECT COUNT(*) AS c FROM old_serials
      WHERE serial REGEXP '^S[0-9]+$'
-       AND CAST(SUBSTRING(serial, 2) AS UNSIGNED) BETWEEN 440000 AND 450000
+       AND CAST(SUBSTRING(serial, 2) AS UNSIGNED) BETWEEN 433000 AND 450000
        AND category <> '$seller'"
 );
-$stats['s440_flagged'] = (int) ($cntRes->fetch_assoc()['c'] ?? 0);
-say(($dry ? 'Would flag' : 'Will flag') . ": {$stats['s440_flagged']}");
+$stats['s433_flagged'] = (int) ($cntRes->fetch_assoc()['c'] ?? 0);
+say(($dry ? 'Would flag' : 'Will flag') . ": {$stats['s433_flagged']}");
 
 if (!$dry) {
     $ok = $conn->query(
         "UPDATE old_serials
          SET category = '$seller', sync_updated_ms = $nowMs
          WHERE serial REGEXP '^S[0-9]+$'
-           AND CAST(SUBSTRING(serial, 2) AS UNSIGNED) BETWEEN 440000 AND 450000
+           AND CAST(SUBSTRING(serial, 2) AS UNSIGNED) BETWEEN 433000 AND 450000
            AND category <> '$seller'"
     );
     if (!$ok) {
-        say('S440 update failed: ' . $conn->error);
+        say('S433 update failed: ' . $conn->error);
         exit(1);
     }
-    $stats['s440_flagged'] = $conn->affected_rows;
-    say("Flagged S440–S450: {$stats['s440_flagged']}");
+    $stats['s433_flagged'] = $conn->affected_rows;
+    say("Flagged S433–S450: {$stats['s433_flagged']}");
 
     $ok = $conn->query(
         "UPDATE old_serials
@@ -252,7 +252,7 @@ if ($mergeNew) {
         $stats['new_merged'] = (int) ($q->fetch_assoc()['c'] ?? 0);
         say(($dry ? 'Would merge' : 'Will merge') . ": {$stats['new_merged']}");
         if (!$dry) {
-            // Default end_user; seller if M% or S440-450 (handled by later M%/S updates too)
+            // Default end_user; seller if M% or S433-450 (handled by later M%/S updates too)
             $ok = $conn->query(
                 "INSERT INTO old_serials (serial, phone, city, km, score, category, sync_updated_ms, time)
                  SELECT n.serial, n.phone, n.city, n.km, IFNULL(n.score,0),
@@ -263,12 +263,12 @@ if ($mergeNew) {
             );
             $stats['new_merged'] = $ok ? $conn->affected_rows : 0;
             say("Merged: {$stats['new_merged']}");
-            // Re-apply seller flags for newly merged M / S440
+            // Re-apply seller flags for newly merged M / S433
             $conn->query(
                 "UPDATE old_serials SET category='$seller', sync_updated_ms=$nowMs
                  WHERE (serial LIKE 'M%' OR (
                    serial REGEXP '^S[0-9]+$'
-                   AND CAST(SUBSTRING(serial, 2) AS UNSIGNED) BETWEEN 440000 AND 450000
+                   AND CAST(SUBSTRING(serial, 2) AS UNSIGNED) BETWEEN 433000 AND 450000
                  )) AND category <> '$seller'"
             );
         }

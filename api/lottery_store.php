@@ -43,7 +43,7 @@ function lottery_is_stom_range(string $serial): bool
         return false;
     }
     $num = (int) $m[1];
-    return $num >= 440000 && $num <= 450000;
+    return $num >= 433000 && $num <= 450000;
 }
 
 function lottery_is_seller_row(array $row): bool

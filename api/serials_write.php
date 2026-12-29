@@ -572,7 +572,7 @@ function sw_mcode_preregister(mysqli $conn, array $serials): void
     foreach ($serials as $serial) {
         if (preg_match('/^S(\d+)$/', $serial, $m)) {
             $num = (int) $m[1];
-            if ($num >= 440000 && $num <= 450000) {
+            if ($num >= 433000 && $num <= 450000) {
                 $targets[] = $serial;
             }
         }
@@ -581,7 +581,7 @@ function sw_mcode_preregister(mysqli $conn, array $serials): void
         return;
     }
     $sql = "INSERT INTO Mcode (serial, phone, time, score, description)
-            VALUES (?, '0', NOW(), ?, 'S440-S450')
+            VALUES (?, '0', NOW(), ?, 'S433-S450')
             ON DUPLICATE KEY UPDATE score = VALUES(score), description = VALUES(description)";
     $stmt = $conn->prepare($sql);
     if (!$stmt) {

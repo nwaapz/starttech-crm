@@ -153,7 +153,7 @@ function payamesh_normalize_category(?string $value): string
     return PAYAMESH_CATEGORY_END_USER;
 }
 
-/** Same rule as serial-utils isSToMRange — S440000..S450000 treated as seller series. */
+/** Same rule as serial-utils isSToMRange — S433000..S450000 treated as seller series. */
 function payamesh_is_s440_s450(string $serial): bool
 {
     $serial = strtoupper(trim($serial));
@@ -161,5 +161,5 @@ function payamesh_is_s440_s450(string $serial): bool
         return false;
     }
     $num = (int) $m[1];
-    return $num >= 440000 && $num <= 450000;
+    return $num >= 433000 && $num <= 450000;
 }

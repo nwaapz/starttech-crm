@@ -5,7 +5,7 @@
  * Examples:
  *   php set_serial_category.php --category=seller_to_end_user --prefix=M
  *   php set_serial_category.php --category=end_user_client --s-from=1000 --s-to=2000
- *   php set_serial_category.php --category=seller_to_end_user --s-from=440000 --s-to=450000
+ *   php set_serial_category.php --category=seller_to_end_user --s-from=433000 --s-to=450000
  *   php set_serial_category.php --category=seller_to_end_user --prefix=M --dry-run
  */
 require_once __DIR__ . '/schema_helpers.php';
